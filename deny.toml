@@ -4,18 +4,11 @@ all-features = true
 [advisories]
 ignore = [
   { id = "RUSTSEC-2021-0127", reason = "serde_cbor, a direct dependency of aggregation, range-eigenda and the eigenda and host utils. Moving to a maintained CBOR crate removes it." },
-  { id = "RUSTSEC-2021-0139", reason = "ansi_term, through tracing-forest's ansi feature in SP1. SP1 dropping that feature removes it." },
   { id = "RUSTSEC-2021-0141", reason = "dotenv, a direct dependency of validity, fault-proof, the scripts and several utils. Switching to dotenvy removes it." },
-  { id = "RUSTSEC-2024-0320", reason = "yaml-rust, through serde_yaml 0.8 in ethereum-consensus, via sp1-cc-host-executor in hokulea. ethereum-consensus must upgrade serde_yaml first." },
-  { id = "RUSTSEC-2024-0384", reason = "instant, through backoff in sp1-sdk and sp1-cluster. Both must replace backoff first." },
-  { id = "RUSTSEC-2024-0436", reason = "paste, through several crates, including alloy-primitives and ark-ff. Each one must drop it first." },
-  { id = "RUSTSEC-2025-0012", reason = "backoff, through sp1-sdk and sp1-cluster. Both must replace it first." },
-  { id = "RUSTSEC-2025-0119", reason = "number_prefix, through indicatif 0.17 in SP1. SP1 must upgrade indicatif first." },
   { id = "RUSTSEC-2025-0141", reason = "bincode, used by aggregation, validity, several utils, hokulea, sp1-cluster and most SP1 crates. All must move to a maintained serializer." },
   { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.101, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
   { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.101, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
   { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
-  { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2, through dynasm 3 in sp1-jit. SP1 must move to dynasm 5.1 first." },
   { id = "RUSTSEC-2026-0258", reason = "h2 0.3, through aws-sdk-s3's rustls feature in sp1-cluster-artifact and opentelemetry-otlp 0.16 in host-utils and sp1-cluster-common. All must move off it first." },
   { id = "RUSTSEC-2026-0346", reason = "rustls 0.21, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
   { id = "RUSTSEC-2026-0349", reason = "rustls 0.21, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
