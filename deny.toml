@@ -25,6 +25,7 @@ ignore = [
   { id = "RUSTSEC-2026-0398", reason = "zstd-safe 7.2, through zstd in SP1 and sp1-cluster-artifact. The affected seekable feature is disabled. Remove when zstd-safe reaches >=8.2.0." },
   { id = "RUSTSEC-2026-0403", reason = "zstd-safe 7.2, through zstd in SP1 and sp1-cluster-artifact. Decompression uses decode_all, whose read decoder is unaffected. Remove when zstd-safe reaches >=8.2.0." },
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no patched version. It is used by validity, SP1, SQLx, gcloud-sdk and opentelemetry-stdout. Remove once these dependency paths migrate off chrono." },
+  { id = "RUSTSEC-2026-0620", allow = ["sp1-curves@6.10.0"], reason = "SP1 6.10.0 requires dalek 4.x. The workspace selects the serial backend in .cargo/config.toml. Remove when SP1 supports dalek >=5.1.0." },
 ]
 
 [licenses]
