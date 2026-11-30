@@ -1,4 +1,5 @@
 [package]
+publish.workspace = true
 name = "op-succinct-range-utils"
 version.workspace = true
 license.workspace = true

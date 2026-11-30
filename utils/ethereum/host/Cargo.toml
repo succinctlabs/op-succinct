@@ -1,4 +1,5 @@
 [package]
+publish.workspace = true
 name = "op-succinct-ethereum-host-utils"
 version.workspace = true
 license.workspace = true
