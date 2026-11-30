@@ -89,7 +89,7 @@ Builds with the optional `agglayer` cargo feature can instead let an external co
 
 The proposer still validates the range, generates the witness, and requests the proof from the prover network.
 It does this when the coordinator calls `RequestAggProof`, not on the loop's schedule.
-The proposer limits the requested L2 end to the safe head at the checkpoint minus the configured L1 lookback. It stops before the first range whose recorded L1 head exceeds the checkpoint or is still unknown. This also applies to ranges created with an older buffer. If the first range is ineligible, the coordinator receives `NOT_FOUND` and can retry when a later checkpoint covers the range or its metadata is available.
+The proposer limits the requested L2 end to the safe head at the checkpoint minus the configured L1 lookback. It returns the consecutive completed ranges after the last proven block. It stops at the first gap, or before a range whose recorded L1 head exceeds the checkpoint or is still unknown. This also applies to ranges created with an older buffer. If the first range is ineligible, the coordinator receives `NOT_FOUND` and can retry when a later checkpoint covers the range or its metadata is available.
 In real mode, the response contains the prover network request ID and the actual block range.
 In mock mode, the response contains the database row ID that the coordinator can pass to `GetMockProof`.
 The loop stops queueing and submitting aggregation proofs, but range proof production continues.
