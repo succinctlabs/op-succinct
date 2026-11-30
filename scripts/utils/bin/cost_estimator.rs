@@ -50,7 +50,7 @@ use std::{
     cmp::{max, min},
     fs::{self, OpenOptions},
     io::Seek,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -69,15 +69,13 @@ async fn execute_blocks_and_write_stats_csv<H>(
     host_args: &[H::Args],
     ranges: Vec<SpanBatchRange>,
     l2_chain_id: u64,
-    start: u64,
-    end: u64,
+    data_fetcher: &OPSuccinctDataFetcher,
+    report_path: &Path,
     cache_enabled: bool,
 ) -> Result<()>
 where
     H: OPSuccinctHost,
 {
-    let data_fetcher = OPSuccinctDataFetcher::new_with_rollup_config().await?;
-
     // Fetch all of the execution stats block ranges in parallel.
     let block_data = futures::stream::iter(ranges.clone())
         .map(|range| async {
@@ -99,20 +97,10 @@ where
         .try_collect::<Vec<_>>()
         .await?;
 
-    let cargo_metadata = cargo_metadata::MetadataCommand::new().exec().unwrap();
-    let root_dir = PathBuf::from(cargo_metadata.workspace_root);
-    let report_path =
-        root_dir.join(format!("execution-reports/{l2_chain_id}/{start}-{end}-report.csv"));
-    // Create the parent directory if it doesn't exist
     if let Some(parent) = report_path.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent).unwrap();
-        }
+        fs::create_dir_all(parent)?;
     }
-
-    // Create an empty file since canonicalize requires the path to exist
-    fs::File::create(&report_path).unwrap();
-    let report_path = report_path.canonicalize().unwrap();
+    fs::File::create(report_path)?;
 
     // Run the host tasks in parallel using join_all
     let handles = host_args.iter().zip(ranges.iter()).map(|(host_args, range)| {
@@ -120,10 +108,10 @@ where
         let host = host.clone();
         let start = range.start;
         let end = range.end;
+        let cache_head = host.get_l1_head_hash(&host_args).filter(|_| cache_enabled);
         tokio::spawn(async move {
-            // Try loading SP1Stdin from cache
-            if cache_enabled {
-                match load_stdin_from_cache(l2_chain_id, start, end) {
+            if let Some(l1_head) = cache_head {
+                match load_stdin_from_cache(l2_chain_id, start, end, l1_head) {
                     Ok(Some(stdin)) => {
                         info!("Loaded stdin from cache for range {}-{}", start, end);
                         return stdin;
@@ -140,8 +128,10 @@ where
             let stdin = host.witness_generator().get_sp1_stdin(witness_data).unwrap();
 
             // Save SP1Stdin to cache
-            if cache_enabled {
-                if let Ok(cache_path) = save_stdin_to_cache(l2_chain_id, start, end, &stdin) {
+            if let Some(l1_head) = cache_head {
+                if let Ok(cache_path) =
+                    save_stdin_to_cache(l2_chain_id, start, end, l1_head, &stdin)
+                {
                     info!("Saved stdin to cache: {}", cache_path.display());
                 }
             }
@@ -160,7 +150,7 @@ where
 
     // Execute the program for each block range in parallel.
     // CpuProver creates its own tokio runtime, so run it outside the async context.
-    let report_path_clone = report_path.clone();
+    let report_path_clone = report_path.to_owned();
     tokio::task::spawn_blocking(move || {
         let prover = CpuProver::new();
         execution_inputs.into_par_iter().try_for_each(
@@ -323,23 +313,21 @@ async fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .await;
 
+    let cargo_metadata = cargo_metadata::MetadataCommand::new().exec()?;
+    let root_dir = PathBuf::from(cargo_metadata.workspace_root);
+    let report_path = root_dir.join(format!(
+        "execution-reports/{l2_chain_id}/{l2_start_block}-{l2_end_block}-report.csv"
+    ));
     execute_blocks_and_write_stats_csv(
         host,
         &host_args,
         split_ranges,
         l2_chain_id,
-        l2_start_block,
-        l2_end_block,
+        &data_fetcher,
+        &report_path,
         args.cache,
     )
     .await?;
-
-    // Get the path to the execution report CSV file.
-    let cargo_metadata = cargo_metadata::MetadataCommand::new().exec().unwrap();
-    let root_dir = PathBuf::from(cargo_metadata.workspace_root);
-    let report_path = root_dir.join(format!(
-        "execution-reports/{l2_chain_id}/{l2_start_block}-{l2_end_block}-report.csv"
-    ));
 
     // Read the execution stats from the CSV file and aggregate them to output to the user.
     let mut final_execution_stats = Vec::new();

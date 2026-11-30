@@ -51,10 +51,12 @@ async fn main() -> Result<()> {
 
     let l2_chain_id = data_fetcher.get_l2_chain_id().await?;
 
+    let l1_head = data_fetcher.calculate_safe_l1_head(l2_end_block, args.safe_db_fallback).await?;
+
     // Helper closure to generate stdin (runs witness generation and converts to SP1Stdin)
     let generate_stdin = || async {
         let host_args =
-            host.fetch(l2_start_block, l2_end_block, None, args.safe_db_fallback).await?;
+            host.fetch(l2_start_block, l2_end_block, Some(l1_head), args.safe_db_fallback).await?;
         debug!("Host args: {:?}", host_args);
 
         let start_time = Instant::now();
@@ -67,7 +69,7 @@ async fn main() -> Result<()> {
         // Save to cache if enabled
         if args.cache {
             let cache_path =
-                save_stdin_to_cache(l2_chain_id, l2_start_block, l2_end_block, &stdin)?;
+                save_stdin_to_cache(l2_chain_id, l2_start_block, l2_end_block, l1_head, &stdin)?;
             info!("Saved stdin to cache: {}", cache_path.display());
         }
 
@@ -76,7 +78,7 @@ async fn main() -> Result<()> {
 
     // Check cache first if enabled (with graceful fallback)
     let (sp1_stdin, witness_generation_duration) = if args.cache {
-        match load_stdin_from_cache(l2_chain_id, l2_start_block, l2_end_block) {
+        match load_stdin_from_cache(l2_chain_id, l2_start_block, l2_end_block, l1_head) {
             Ok(Some(stdin)) => {
                 info!("Loaded stdin from cache");
                 (stdin, Duration::ZERO)

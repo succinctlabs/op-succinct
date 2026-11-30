@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -242,6 +242,17 @@ impl<H: OPSuccinctHost> OPSuccinctProofRequester<H> {
             .get_header_preimages(&boot_infos, checkpointed_l1_block_hash)
             .await
             .context("Failed to get header preimages")?;
+
+        // A range can be replaced between request selection and witness generation.
+        // Check the heads committed by the proofs we are about to submit.
+        let witnessed_heads: HashSet<_> = headers.iter().map(|header| header.hash_slow()).collect();
+        for info in &boot_infos {
+            anyhow::ensure!(
+                witnessed_heads.contains(&info.l1Head),
+                "Range L1 head {} is missing from the headers for checkpoint {checkpointed_l1_block_hash}",
+                info.l1Head
+            );
+        }
 
         let stdin = get_agg_proof_stdin(
             proofs,
