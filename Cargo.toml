@@ -21,6 +21,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
+publish = false
 license = "MIT"
 edition = "2021"
 authors = ["ratankaliani", "zachobront", "fakedev9999", "yuwen01"]
