@@ -108,10 +108,10 @@ where
         let host = host.clone();
         let start = range.start;
         let end = range.end;
+        let cache_head = host.get_l1_head_hash(&host_args).filter(|_| cache_enabled);
         tokio::spawn(async move {
-            // Try loading SP1Stdin from cache
-            if cache_enabled {
-                match load_stdin_from_cache(l2_chain_id, start, end) {
+            if let Some(l1_head) = cache_head {
+                match load_stdin_from_cache(l2_chain_id, start, end, l1_head) {
                     Ok(Some(stdin)) => {
                         info!("Loaded stdin from cache for range {}-{}", start, end);
                         return stdin;
@@ -128,8 +128,10 @@ where
             let stdin = host.witness_generator().get_sp1_stdin(witness_data).unwrap();
 
             // Save SP1Stdin to cache
-            if cache_enabled {
-                if let Ok(cache_path) = save_stdin_to_cache(l2_chain_id, start, end, &stdin) {
+            if let Some(l1_head) = cache_head {
+                if let Ok(cache_path) =
+                    save_stdin_to_cache(l2_chain_id, start, end, l1_head, &stdin)
+                {
                     info!("Saved stdin to cache: {}", cache_path.display());
                 }
             }

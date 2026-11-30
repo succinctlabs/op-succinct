@@ -230,7 +230,7 @@ host.run() → WitnessData → get_sp1_stdin() → SP1Stdin
 
 ### Usage
 
-Use `--cache` to enable caching. On the first run, the witness is generated and saved. On subsequent runs, the cached witness is loaded instantly.
+With `--cache`, the scripts save each new witness and reuse it when the chain, L2 range, and resolved L1 head hash match. After an upgrade, the scripts regenerate a witness if its old filename omits the L1 head hash.
 
 ```bash
 # First run: generates witness and saves to cache
@@ -243,7 +243,7 @@ cargo run --bin multi --release -- --start 1000 --end 1020 --cache --prove
 ### Cache Location
 
 ```
-data/{chain_id}/witness-cache/{start_block}-{end_block}-stdin.bin
+data/{chain_id}/witness-cache/{start_block}-{end_block}-{l1_head_hash}-stdin.bin
 ```
 
 ### DA Compatibility
@@ -258,8 +258,8 @@ A shared format does not make cache files interchangeable between DA backends.
 # Clear all cache for a chain
 rm -rf data/{chain_id}/witness-cache/
 
-# Clear specific range
-rm data/{chain_id}/witness-cache/{start}-{end}-stdin.bin
+# Clear one witness
+rm data/{chain_id}/witness-cache/{start}-{end}-{l1_head_hash}-stdin.bin
 ```
 
 Cache files are typically 100MB-1GB per range.
