@@ -38,14 +38,22 @@ jobs:
 
   # Stays off merge_group and push, so a newly published advisory can't block unrelated PRs.
   advisories:
-    name: Advisories
+    name: ${{ matrix.ref && format('Advisories ({0})', matrix.ref) || 'Advisories' }}
     if: contains(fromJSON('["pull_request", "schedule", "workflow_dispatch"]'), github.event_name)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Schedules run on the default branch. Keep the event checkout for PR and manual runs.
+        ref: ${{ github.event_name == 'schedule' && fromJSON('["main", "release/v3.x"]') || fromJSON('[""]') }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
+          arguments: --all-features --locked --config deny.toml
           command-arguments: advisories
 
   # Scheduled failures notify only the last editor of the cron line.
