@@ -13,10 +13,11 @@ Anything that changes these programs requires reproducing the binaries. This inc
 
 ## Prerequisites
 
-Ensure you have the [`cargo prove`](https://docs.succinct.xyz/docs/sp1/getting-started/install#option-1-prebuilt-binaries-recommended) CLI tool installed and have the latest version of the toolchain by running:
+Install the [`cargo prove`](https://docs.succinct.xyz/docs/sp1/getting-started/install#option-1-prebuilt-binaries-recommended) CLI version that matches the checked-out release.
+For this revision, use SP1 6.10.0:
 
 ```bash
-sp1up -v 6.1.0
+sp1up -v 6.10.0
 ```
 
 and
@@ -54,6 +55,15 @@ cargo run --bin config --release
 ```
 
 This will log the rollup config hash, aggregation verification key, and range verification key commitment based on the latest ELFs in the [`/elf`](https://github.com/succinctlabs/op-succinct/tree/main/elf) directory.
+
+For the `agglayer` images, `config` is shipped as `op-succinct-vkeys`, so the keys can be read with:
+
+```
+$ docker run --rm --entrypoint op-succinct-vkeys <image>
+Range Verification Key Hash: 0x7e6d4611456d99f96b25940f43ca5cf33807d6bf5991a9cf2d86093362fc164f
+Aggregation Verification Key Hash: 0x009eb5031cd753aa3cec78e5e8621a5ee59fe2540c8756cb5dcb9a5746b2f8e8
+Aggregation Verification Key: 0x00001970000078040000000042f6…
+```
 
 ## Update the contract
 

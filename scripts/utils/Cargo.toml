@@ -3,6 +3,7 @@ name = "op-succinct-scripts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -80,6 +81,9 @@ op-succinct-fp.workspace = true
 
 # sp1
 sp1-sdk.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
 op-succinct-build-utils.workspace = true
