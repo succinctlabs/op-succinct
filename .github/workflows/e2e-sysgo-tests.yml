@@ -115,3 +115,9 @@ jobs:
         run: |
           echo "Running AltDA e2e tests..."
           just test-e2e-sysgo-altda
+
+      - name: Test AggLayer external aggregation with AltDA
+        working-directory: tests
+        env:
+          AGGLAYER_TEST_ALTDA: "1"
+        run: just test-e2e-sysgo "./e2e/validity/agglayer/..."

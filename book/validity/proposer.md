@@ -61,6 +61,7 @@ Before starting the proposer, ensure you have deployed the relevant contracts an
 | `SAFE_DB_FALLBACK` | Default: `false`. Whether to fallback to timestamp-based L1 head estimation even though SafeDB is not activated for op-node.  When `false`, proposer will panic if SafeDB is not available. It is by default `false` since using the fallback mechanism will result in higher proving cost. |
 | `L1_BLOCK_TAG` | Default: `finalized`. Which L1 block to anchor proof generation against. One of `finalized` (Casper FFG finalized, ~13 min), `safe` (FFG justified checkpoint, ~6.4 min), `latest` (chain tip). Non-default values trade cryptoeconomic finality for latency and must only be used by operators who understand the L1-reorg implications for validity-mode chains. See the [L1 block selection](#l1-block-selection) section below. |
 | `L1_CONFIRMATIONS` | Default: `0`. Number of additional L1 block confirmations to wait behind the block returned by `L1_BLOCK_TAG` (e.g. `L1_BLOCK_TAG=latest` with `L1_CONFIRMATIONS=4` proves against `latest - 4`). Saturates at 0 if the offset would underflow. |
+| `L1_HEAD_BUFFER` | Extra L1 blocks to include when choosing a range proof's L1 head, capped by `L1_BLOCK_TAG` and `L1_CONFIRMATIONS`. When unset, SafeDB adds zero blocks and the timestamp fallback adds 20. An explicit value, including `0`, applies to both. [External aggregation](#externally-driven-aggregation) uses the same value for its SafeDB lookback (default `0`). |
 | `OP_SUCCINCT_CONFIG_NAME` | Default: `"opsuccinct_genesis"`. The name of the configuration the proposer will interact with on chain. |
 | `OTLP_ENABLED` | Default: `false`. Whether to export logs to [OTLP](https://opentelemetry.io/docs/specs/otel/protocol/). |
 | `LOGGER_NAME` | Default: `op-succinct`. This will be the `service.name` exported in the OTLP logs. |
@@ -88,6 +89,7 @@ Builds with the optional `agglayer` cargo feature can instead let an external co
 
 The proposer still validates the range, generates the witness, and requests the proof from the prover network.
 It does this when the coordinator calls `RequestAggProof`, not on the loop's schedule.
+The proposer limits the requested L2 end to the safe head at the checkpoint minus the configured L1 lookback. It returns the consecutive completed ranges after the last proven block. It stops at the first gap, or before a range whose recorded L1 head exceeds the checkpoint or is still unknown. This also applies to ranges created with an older buffer. If the first range is ineligible, the coordinator receives `NOT_FOUND` and can retry when a later checkpoint covers the range or its metadata is available.
 In real mode, the response contains the prover network request ID and the actual block range.
 In mock mode, the response contains the database row ID that the coordinator can pass to `GetMockProof`.
 The loop stops queueing and submitting aggregation proofs, but range proof production continues.
@@ -159,4 +161,4 @@ For Ethereum and EigenDA backends, any non-default selection (tag != `finalized`
 
 - The existing `succinct_l2_finalized_block` gauge reports the L2 block returned by `eth_getBlockByNumber("finalized")`, regardless of `L1_BLOCK_TAG`.
   A separate `succinct_l2_max_provable_block` gauge reports the L2 block the host is actually willing to anchor a proof against under the current backend + L1 selection (matches `succinct_l2_finalized_block` under default Ethereum/EigenDA; reflects the L2 safe head at the configured L1 anchor under non-default Ethereum/EigenDA).
-- Invalid values for `L1_BLOCK_TAG` or `L1_CONFIRMATIONS` cause the proposer and covered utility scripts (which parse via `from_env()?`) to exit cleanly at startup with an error naming the offending env var and value. Non-covered scripts that build a fetcher via the default constructors (e.g. `agg.rs`, `block_data.rs`, `config.rs`, `preflight.rs`) parse via `from_env_or_default()` and will instead panic with the same env var name and value in the message. Double-check env values before running scripts.
+- The proposer reports invalid L1 settings at startup. Scripts that use the infallible `OPSuccinctDataFetcher::new()` constructor panic on invalid settings.
