@@ -148,20 +148,19 @@ fn validate_checkpoint_hash(
     Ok(())
 }
 
-/// Stop at the first range the checkpoint cannot cover. The proposer loop fills in
-/// missing L1 heads for legacy proofs before they become eligible.
+/// Return completed ranges from `last_proven_block` up to the first gap or uncovered L1 head.
 #[cfg(feature = "agglayer")]
 fn ranges_covered_by_checkpoint(
     ranges: &[OPSuccinctRequest],
+    last_proven_block: i64,
     checkpoint: i64,
-) -> &[OPSuccinctRequest] {
-    let count = ranges
-        .iter()
-        .take_while(|range| {
-            range.l1_head_block_number.is_some_and(|head| (0..=checkpoint).contains(&head))
-        })
-        .count();
-    &ranges[..count]
+) -> Result<&[OPSuccinctRequest]> {
+    let eligible = ranges.iter().take_while(|range| {
+        range.l1_head_block_number.is_some_and(|head| (0..=checkpoint).contains(&head))
+    });
+    let count =
+        contiguous_prefix_len(last_proven_block, eligible.map(|r| (r.start_block, r.end_block)))?;
+    Ok(&ranges[..count])
 }
 
 /// Select the L1 block number to checkpoint for an aggregation proof.
@@ -188,10 +187,19 @@ fn highest_contiguous_end(
     expected_start: i64,
     completed_ranges: &[(i64, i64)],
 ) -> Result<Option<i64>> {
-    let mut current_end = expected_start;
-    let mut found = false;
+    let count = contiguous_prefix_len(expected_start, completed_ranges.iter().copied())?;
+    Ok(completed_ranges[..count].last().map(|&(_, end)| end))
+}
 
-    for &(start, end) in completed_ranges {
+/// Count consecutive ranges from the expected start. A gap can occur when proofs finish out of
+/// order.
+fn contiguous_prefix_len(
+    expected_start: i64,
+    ranges: impl Iterator<Item = (i64, i64)>,
+) -> Result<usize> {
+    let mut current_end = expected_start;
+    let mut count = 0;
+    for (start, end) in ranges {
         if start > current_end {
             break;
         }
@@ -205,10 +213,10 @@ fn highest_contiguous_end(
         }
 
         current_end = end;
-        found = true;
+        count += 1;
     }
 
-    Ok(found.then_some(current_end))
+    Ok(count)
 }
 
 async fn handle_terminal_proof_failure_before_request_details<F, FailureFut, DetailsFut, T>(
@@ -1717,7 +1725,9 @@ where
                 ExternalAggregationError::internal("Failed to fetch range proofs", error)
             })?;
 
-        let covered = ranges_covered_by_checkpoint(&range_proofs, l1_block_number);
+        let covered =
+            ranges_covered_by_checkpoint(&range_proofs, last_proven_block, l1_block_number)
+                .map_err(|error| ExternalAggregationError::InvalidArgument(error.to_string()))?;
         let Some(last_range_proof) = covered.last() else {
             return Err(ExternalAggregationError::NotFound(format!(
                 "No completed range proof after L2 block {last_proven_block} is ready for L1 checkpoint {l1_block_number}"
@@ -2519,13 +2529,25 @@ mod tests {
     #[cfg(feature = "agglayer")]
     #[test]
     fn external_checkpoint_covers_only_the_leading_ranges() {
-        let range = |head| OPSuccinctRequest { l1_head_block_number: head, ..Default::default() };
-        let ranges = [range(Some(70)), range(Some(90)), range(Some(75))];
-        assert!(ranges_covered_by_checkpoint(&ranges, 69).is_empty());
-        assert_eq!(ranges_covered_by_checkpoint(&ranges, 80).len(), 1);
-        assert_eq!(ranges_covered_by_checkpoint(&ranges, 90).len(), 3);
-        let legacy = [range(Some(70)), range(None), range(Some(75))];
-        assert_eq!(ranges_covered_by_checkpoint(&legacy, 90).len(), 1);
+        let range = |start, end, head| OPSuccinctRequest {
+            start_block: start,
+            end_block: end,
+            l1_head_block_number: head,
+            ..Default::default()
+        };
+        let ranges =
+            [range(100, 110, Some(70)), range(110, 120, Some(90)), range(120, 130, Some(75))];
+        assert!(ranges_covered_by_checkpoint(&ranges, 100, 69).unwrap().is_empty());
+        assert_eq!(ranges_covered_by_checkpoint(&ranges, 100, 80).unwrap().len(), 1);
+        assert_eq!(ranges_covered_by_checkpoint(&ranges, 100, 90).unwrap().len(), 3);
+        let legacy = [range(100, 110, Some(70)), range(110, 120, None), range(120, 130, Some(75))];
+        assert_eq!(ranges_covered_by_checkpoint(&legacy, 100, 90).unwrap().len(), 1);
+
+        // The database returns only completed ranges. The middle proof is still pending.
+        let completed = [range(100, 110, Some(70)), range(120, 130, Some(75))];
+        let covered = ranges_covered_by_checkpoint(&completed, 100, 90).unwrap();
+        assert_eq!(covered.last().unwrap().end_block, 110);
+        assert!(ranges_covered_by_checkpoint(&completed[1..], 110, 90).unwrap().is_empty());
     }
 
     #[cfg(feature = "agglayer")]
