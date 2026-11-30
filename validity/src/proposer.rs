@@ -145,6 +145,22 @@ fn validate_checkpoint_hash(
     Ok(())
 }
 
+/// Stop at the first range the checkpoint cannot cover. The proposer loop fills in
+/// missing L1 heads for legacy proofs before they become eligible.
+#[cfg(feature = "agglayer")]
+fn ranges_covered_by_checkpoint(
+    ranges: &[OPSuccinctRequest],
+    checkpoint: i64,
+) -> &[OPSuccinctRequest] {
+    let count = ranges
+        .iter()
+        .take_while(|range| {
+            range.l1_head_block_number.is_some_and(|head| (0..=checkpoint).contains(&head))
+        })
+        .count();
+    &ranges[..count]
+}
+
 /// Select the L1 block number to checkpoint for an aggregation proof.
 ///
 /// The aggregation guest walks L1 headers back from the checkpointed head *by hash* and requires
@@ -1698,10 +1714,11 @@ where
                 ExternalAggregationError::internal("Failed to fetch range proofs", error)
             })?;
 
-        let Some(last_range_proof) = range_proofs.last() else {
-            return Err(ExternalAggregationError::NotFound(
-                "No completed range proofs found for the requested range".to_string(),
-            ));
+        let covered = ranges_covered_by_checkpoint(&range_proofs, l1_block_number);
+        let Some(last_range_proof) = covered.last() else {
+            return Err(ExternalAggregationError::NotFound(format!(
+                "No completed range proof after L2 block {last_proven_block} is ready for L1 checkpoint {l1_block_number}"
+            )));
         };
         let end_block = last_range_proof.end_block;
 
@@ -1719,7 +1736,7 @@ where
             self.driver_config.signer.address(),
         );
 
-        if !self.validate_aggregation_request(&range_proofs, &op_request).await {
+        if !self.validate_aggregation_request(covered, &op_request).await {
             warn!(
                 last_proven_block = request.last_proven_block,
                 end_block, "Aggregation request validation failed"
@@ -2453,8 +2470,8 @@ mod tests {
 
     #[cfg(feature = "agglayer")]
     use super::{
-        checked_external_block_number, validate_checkpoint_hash, validate_external_prover_mode,
-        ExternalAggregationError,
+        checked_external_block_number, ranges_covered_by_checkpoint, validate_checkpoint_hash,
+        validate_external_prover_mode, ExternalAggregationError,
     };
 
     use super::{
@@ -2494,6 +2511,18 @@ mod tests {
             checked_external_block_number(u64::MAX, "block"),
             Err(ExternalAggregationError::InvalidArgument(_))
         ));
+    }
+
+    #[cfg(feature = "agglayer")]
+    #[test]
+    fn external_checkpoint_covers_only_the_leading_ranges() {
+        let range = |head| OPSuccinctRequest { l1_head_block_number: head, ..Default::default() };
+        let ranges = [range(Some(70)), range(Some(90)), range(Some(75))];
+        assert!(ranges_covered_by_checkpoint(&ranges, 69).is_empty());
+        assert_eq!(ranges_covered_by_checkpoint(&ranges, 80).len(), 1);
+        assert_eq!(ranges_covered_by_checkpoint(&ranges, 90).len(), 3);
+        let legacy = [range(Some(70)), range(None), range(Some(75))];
+        assert_eq!(ranges_covered_by_checkpoint(&legacy, 90).len(), 1);
     }
 
     #[cfg(feature = "agglayer")]
