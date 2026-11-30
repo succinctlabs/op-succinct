@@ -56,7 +56,11 @@ mod host {
     async fn test_fetch_uses_explicit_l1_head() -> Result<()> {
         let mut ctx = TestContext::new().await?;
         let fetcher = Arc::make_mut(&mut ctx.host.fetcher);
-        fetcher.l1_selection = L1BlockSelectionConfig { tag: L1BlockTag::Latest, confirmations: 5 };
+        fetcher.l1_selection = L1BlockSelectionConfig {
+            tag: L1BlockTag::Latest,
+            confirmations: 5,
+            ..Default::default()
+        };
         // An explicit L1 head must work without a SafeDB endpoint, including non-default selection.
         fetcher.rpc_config.l2_node_rpc = "http://127.0.0.1:1".parse()?;
         let args = ctx

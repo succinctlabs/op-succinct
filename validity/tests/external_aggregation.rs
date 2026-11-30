@@ -85,7 +85,9 @@ impl Fixture {
             let safe = self
                 .fetcher
                 .get_l2_safe_head_from_l1_block_number(
-                    header.number.saturating_sub(self.fetcher.l1_head_buffer),
+                    header
+                        .number
+                        .saturating_sub(self.fetcher.l1_selection.head_buffer.unwrap_or_default()),
                 )
                 .await?;
             Ok((safe >= self.range.end_block as u64).then(|| AggProofRequest {

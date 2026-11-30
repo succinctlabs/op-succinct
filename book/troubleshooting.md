@@ -36,7 +36,7 @@ Check that your nodes are synced and use the expected chain and rollup configura
 
 **Solution:**
 1. If derivation logs show exhausted L1 data, test a larger `L1_HEAD_BUFFER`.
-   The default is `0`; set `20` to restore the previous buffer:
+   For a SafeDB-derived head, set `20` to restore the previous buffer:
 
 ```bash
 L1_HEAD_BUFFER=20
@@ -49,7 +49,7 @@ L1_HEAD_BUFFER=20
 
 **Technical Details:**
 SafeDB identifies the L1 block with enough data to derive the target L2 block.
-The default buffer of `0` uses that block without adding extra L1 blocks.
+With no buffer configured, the proposer uses that SafeDB block directly.
 A positive buffer can help diagnose an inconsistent SafeDB view, but it does not fix missing RPC data or node configuration errors.
 The selected L1 head remains capped by `L1_BLOCK_TAG` and `L1_CONFIRMATIONS`.
 
