@@ -1,0 +1,48 @@
+name: cargo-deny
+
+on:
+  push:
+    branches: [release/v3.x]
+  # cargo-deny checks the root workspace only, so submodules and contract libs don't trigger it.
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - ".github/workflows/deny.yml"
+      - "!contracts/**"
+      - "!tests/**"
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/release/v3.x' }}
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    name: Licenses, bans & sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --all-features --locked --config deny.toml
+          command-arguments: licenses bans sources
+
+  # Stays off merge_group and push, so a newly published advisory can't block unrelated PRs.
+  advisories:
+    name: Advisories
+    if: contains(fromJSON('["pull_request", "workflow_dispatch"]'), github.event_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --all-features --locked --config deny.toml
+          command-arguments: advisories
