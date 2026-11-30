@@ -1661,12 +1661,13 @@ where
             })?;
         validate_checkpoint_hash(request.l1_block_hash, checkpoint_header.hash_slow())?;
 
-        // Look back by the range L1 head buffer so every range L1 head stays at or below the
-        // checkpoint, which the aggregation program requires.
+        // The SafeDB lookback bounds new ranges. Stored ranges may use a different buffer.
         let fetcher = &self.proof_requester.fetcher;
         let safe_head = fetcher
             .get_l2_safe_head_from_l1_block_number(
-                request.l1_block_number.saturating_sub(fetcher.l1_head_buffer),
+                request
+                    .l1_block_number
+                    .saturating_sub(fetcher.l1_selection.head_buffer.unwrap_or_default()),
             )
             .await
             .map_err(|error| {

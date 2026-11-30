@@ -25,6 +25,9 @@ pub const L1_BLOCK_TAG_ENV: &str = "L1_BLOCK_TAG";
 /// tag.
 pub const L1_CONFIRMATIONS_ENV: &str = "L1_CONFIRMATIONS";
 
+/// Optional override for range headroom and the external aggregation lookback, in L1 blocks.
+pub const L1_HEAD_BUFFER_ENV: &str = "L1_HEAD_BUFFER";
+
 /// Tag identifying which L1 block the proposer treats as its reference point before applying
 /// an optional confirmation offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,16 +76,18 @@ impl FromStr for L1BlockTag {
 pub struct L1BlockSelectionConfig {
     pub tag: L1BlockTag,
     pub confirmations: u64,
+    /// Unset uses zero for SafeDB and 20 blocks for a timestamp estimate.
+    pub head_buffer: Option<u64>,
 }
 
 impl Default for L1BlockSelectionConfig {
     fn default() -> Self {
-        Self { tag: L1BlockTag::Finalized, confirmations: 0 }
+        Self { tag: L1BlockTag::Finalized, confirmations: 0, head_buffer: None }
     }
 }
 
 impl L1BlockSelectionConfig {
-    /// Whether this config matches the historical default (finalized, 0 confirmations).
+    /// Whether the L1 cap is finalized with zero confirmations, independent of range headroom.
     ///
     /// Callers use this to route to the original, byte-identical code path; any non-default
     /// config takes the new L1 -> L2 resolution path via `optimism_safeHeadAtL1Block`.
@@ -105,20 +110,9 @@ impl L1BlockSelectionConfig {
             }
         };
 
-        let confirmations = match env::var(L1_CONFIRMATIONS_ENV) {
-            Ok(raw) => raw.trim().parse::<u64>().map_err(|e| {
-                anyhow!(
-                    "invalid {L1_CONFIRMATIONS_ENV} value {raw:?}: \
-                     expected non-negative integer ({e})"
-                )
-            })?,
-            Err(env::VarError::NotPresent) => 0,
-            Err(env::VarError::NotUnicode(_)) => {
-                bail!("{L1_CONFIRMATIONS_ENV} is set but is not valid UTF-8");
-            }
-        };
-
-        Ok(Self { tag, confirmations })
+        let confirmations = optional_block_count(L1_CONFIRMATIONS_ENV)?.unwrap_or_default();
+        let head_buffer = optional_block_count(L1_HEAD_BUFFER_ENV)?;
+        Ok(Self { tag, confirmations, head_buffer })
     }
 
     /// Parse the selection config from environment variables, panicking on invalid values.
@@ -138,6 +132,16 @@ impl L1BlockSelectionConfig {
     }
 }
 
+fn optional_block_count(name: &str) -> Result<Option<u64>> {
+    match env::var(name) {
+        Ok(raw) => raw.trim().parse::<u64>().map(Some).map_err(|e| {
+            anyhow!("invalid {name} value {raw:?}: expected non-negative integer ({e})")
+        }),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => bail!("{name} is set but is not valid UTF-8"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +153,7 @@ mod tests {
     fn clear_env() {
         std::env::remove_var(L1_BLOCK_TAG_ENV);
         std::env::remove_var(L1_CONFIRMATIONS_ENV);
+        std::env::remove_var(L1_HEAD_BUFFER_ENV);
     }
 
     #[test]
@@ -189,6 +194,27 @@ mod tests {
         assert_eq!(cfg.tag, L1BlockTag::Latest);
         assert_eq!(cfg.confirmations, 4);
         assert!(!cfg.is_default());
+        clear_env();
+    }
+
+    #[test]
+    fn head_buffer_distinguishes_unset_from_zero() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_env();
+        assert_eq!(L1BlockSelectionConfig::from_env().unwrap().head_buffer, None);
+        for (raw, expected) in [(" 0 ", 0), ("20", 20)] {
+            std::env::set_var(L1_HEAD_BUFFER_ENV, raw);
+            let config = L1BlockSelectionConfig::from_env().unwrap();
+            assert_eq!(config.head_buffer, Some(expected));
+            assert!(config.is_default());
+        }
+        for raw in ["-1", "abc", ""] {
+            std::env::set_var(L1_HEAD_BUFFER_ENV, raw);
+            assert!(L1BlockSelectionConfig::from_env()
+                .unwrap_err()
+                .to_string()
+                .contains(L1_HEAD_BUFFER_ENV));
+        }
         clear_env();
     }
 

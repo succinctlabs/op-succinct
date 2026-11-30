@@ -55,28 +55,6 @@ async fn l2_to_l1_message_passer_storage_root(
     }
 }
 
-/// Environment variable for the number of L1 blocks added to a range proof's L1 head.
-const L1_HEAD_BUFFER_ENV: &str = "L1_HEAD_BUFFER";
-
-/// Default for [`L1_HEAD_BUFFER_ENV`], using the batch posting block without extra headroom.
-const DEFAULT_L1_HEAD_BUFFER: u64 = 0;
-
-/// Parse [`L1_HEAD_BUFFER_ENV`], defaulting to [`DEFAULT_L1_HEAD_BUFFER`] when unset.
-fn l1_head_buffer_from_env() -> Result<u64> {
-    match env::var(L1_HEAD_BUFFER_ENV) {
-        Ok(raw) => raw.trim().parse::<u64>().map_err(|e| {
-            anyhow!(
-                "invalid {L1_HEAD_BUFFER_ENV} value {raw:?}: \
-                 expected non-negative integer ({e})"
-            )
-        }),
-        Err(env::VarError::NotPresent) => Ok(DEFAULT_L1_HEAD_BUFFER),
-        Err(env::VarError::NotUnicode(_)) => {
-            bail!("{L1_HEAD_BUFFER_ENV} is set but is not valid UTF-8")
-        }
-    }
-}
-
 /// JSON-RPC "method not found" error code defined by the JSON-RPC 2.0 spec.
 const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 
@@ -131,10 +109,6 @@ pub struct OPSuccinctDataFetcher {
     /// `finalized` with zero confirmations so existing deployments retain byte-identical
     /// behavior.
     pub l1_selection: L1BlockSelectionConfig,
-    /// L1 blocks added past the batch posting block when computing a range proof's L1 head.
-    /// External aggregation looks back by the same amount from its checkpoint, which keeps
-    /// every range L1 head at or below the checkpoint.
-    pub l1_head_buffer: u64,
 }
 
 impl Default for OPSuccinctDataFetcher {
@@ -238,23 +212,20 @@ impl OPSuccinctDataFetcher {
             rollup_config_path: None,
             l1_config_path: None,
             l1_selection,
-            l1_head_buffer: l1_head_buffer_from_env().unwrap_or_else(|e| panic!("{e:#}")),
         }
     }
 
     /// Initialize the fetcher with a rollup config.
     ///
-    /// See [`OPSuccinctDataFetcher::new`] for env-parsing behavior.
+    /// Return an error if the L1 selection settings are invalid.
     pub async fn new_with_rollup_config() -> Result<Self> {
-        Self::new_with_rollup_config_and_l1_selection(L1BlockSelectionConfig::from_env_or_default())
-            .await
+        Self::new_with_rollup_config_and_l1_selection(L1BlockSelectionConfig::from_env()?).await
     }
 
     /// Initialize the fetcher with a rollup config and explicit L1 selection.
     pub async fn new_with_rollup_config_and_l1_selection(
         l1_selection: L1BlockSelectionConfig,
     ) -> Result<Self> {
-        let l1_head_buffer = l1_head_buffer_from_env()?;
         let rpc_config = get_rpcs_from_env();
 
         let l1_provider =
@@ -282,7 +253,6 @@ impl OPSuccinctDataFetcher {
             rollup_config_path: Some(rollup_config_path),
             l1_config_path: Some(l1_config_path),
             l1_selection,
-            l1_head_buffer,
         })
     }
 
@@ -324,16 +294,18 @@ impl OPSuccinctDataFetcher {
     /// Calculate the L1 head for a proof ending at `l2_end_block`.
     ///
     /// Add the L1 head buffer to the batch posting block, capped at the selected
-    /// L1 head. Pass `safe_db_fallback` through to [`Self::get_l1_head`]; propagate errors.
+    /// L1 head. The default buffer is zero for SafeDB and 20 for timestamp estimates.
     pub async fn calculate_safe_l1_head(
         &self,
         l2_end_block: u64,
         safe_db_fallback: bool,
     ) -> Result<B256> {
-        let (_, l1_head_number) = self.get_l1_head(l2_end_block, safe_db_fallback).await?;
+        let ((_, l1_head_number), default_buffer) =
+            self.resolve_l1_head(l2_end_block, safe_db_fallback).await?;
 
         // Keep optional derivation headroom within the configured L1 selection.
-        let l1_head_number = l1_head_number.saturating_add(self.l1_head_buffer);
+        let l1_head_number =
+            l1_head_number.saturating_add(self.l1_selection.head_buffer.unwrap_or(default_buffer));
         let selected_l1 = self.resolve_selected_l1_header().await?;
         let safe_l1_head_number = min(l1_head_number, selected_l1.number);
         Ok(self.get_l1_header(safe_l1_head_number.into()).await?.hash_slow())
@@ -939,12 +911,22 @@ impl OPSuccinctDataFetcher {
         l2_end_block: u64,
         safe_db_fallback: bool,
     ) -> Result<(B256, u64)> {
+        let (head, _) = self.resolve_l1_head(l2_end_block, safe_db_fallback).await?;
+        Ok(head)
+    }
+
+    /// Return the unbuffered head and the default headroom for the source that supplied it.
+    async fn resolve_l1_head(
+        &self,
+        l2_end_block: u64,
+        safe_db_fallback: bool,
+    ) -> Result<((B256, u64), u64)> {
         if self.rollup_config.is_none() {
             return Err(anyhow::anyhow!("Rollup config not loaded."));
         }
 
         match self.get_safe_l1_block_for_l2_block(l2_end_block).await {
-            Ok(safe_head) => Ok(safe_head),
+            Ok(safe_head) => Ok((safe_head, 0)),
             Err(e) => {
                 if safe_db_fallback {
                     tracing::warn!("SafeDB not activated - falling back to timestamp-based L1 head estimation. WARNING: This fallback method is more expensive and less reliable. Derivation may fail if the L2 block batch is posted after our estimated L1 head. Enable SafeDB on op-node to fix this.");
@@ -958,7 +940,8 @@ impl OPSuccinctDataFetcher {
                         l2_block_timestamp + (max_batch_post_delay_minutes * 60),
                         upper_bound_timestamp,
                     );
-                    self.find_l1_block_by_timestamp(target_timestamp).await
+                    let head = self.find_l1_block_by_timestamp(target_timestamp).await?;
+                    Ok((head, 20))
                 } else {
                     Err(anyhow::anyhow!(
                         "SafeDB is not activated on your op-node and the `SAFE_DB_FALLBACK` flag is set to false. Please enable the safeDB on your op-node to fix this, or set `SAFE_DB_FALLBACK` flag to true, which will be more expensive: {}",
@@ -1167,7 +1150,6 @@ mod tests {
                 rollup_config_path: None,
                 l1_config_path: None,
                 l1_selection: selection,
-                l1_head_buffer: DEFAULT_L1_HEAD_BUFFER,
             };
             let calls = Arc::new(AtomicUsize::new(0));
             let server_calls = calls.clone();
@@ -1317,26 +1299,26 @@ mod tests {
     #[tokio::test]
     async fn non_default_ranges_use_the_confirmed_l1_safe_head() {
         for tag in [L1BlockTag::Finalized, L1BlockTag::Safe, L1BlockTag::Latest] {
-            let rpc =
-                TestRpc::new(L1BlockSelectionConfig { tag, confirmations: 10 }, |path, request| {
-                    match path {
-                        "/l1" => {
-                            assert_eq!(request["method"], "eth_getBlockByNumber");
-                            match request["params"][0].as_str().unwrap() {
-                                "finalized" | "safe" | "latest" => block_response(120),
-                                "0x6e" => block_response(110),
-                                other => panic!("Unexpected L1 block: {other}"),
-                            }
+            let rpc = TestRpc::new(
+                L1BlockSelectionConfig { tag, confirmations: 10, ..Default::default() },
+                |path, request| match path {
+                    "/l1" => {
+                        assert_eq!(request["method"], "eth_getBlockByNumber");
+                        match request["params"][0].as_str().unwrap() {
+                            "finalized" | "safe" | "latest" => block_response(120),
+                            "0x6e" => block_response(110),
+                            other => panic!("Unexpected L1 block: {other}"),
                         }
-                        "/node" => {
-                            assert_eq!(request["method"], "optimism_safeHeadAtL1Block");
-                            assert_eq!(request["params"], json!(["0x6e"]));
-                            safe_head_response(110, 500)
-                        }
-                        other => panic!("Unexpected RPC path: {other}"),
                     }
-                })
-                .await;
+                    "/node" => {
+                        assert_eq!(request["method"], "optimism_safeHeadAtL1Block");
+                        assert_eq!(request["params"], json!(["0x6e"]));
+                        safe_head_response(110, 500)
+                    }
+                    other => panic!("Unexpected RPC path: {other}"),
+                },
+            )
+            .await;
             assert_eq!(
                 get_validated_block_range(&rpc.fetcher, None, None, 10).await.unwrap(),
                 (490, 500)
@@ -1360,7 +1342,7 @@ mod tests {
             (json!({ "result": null }), Some("Malformed")),
         ] {
             let rpc = TestRpc::new(
-                L1BlockSelectionConfig { tag: L1BlockTag::Safe, confirmations: 0 },
+                L1BlockSelectionConfig { tag: L1BlockTag::Safe, ..Default::default() },
                 move |path, request| match path {
                     "/l1" => block_response(100),
                     "/node" => {
@@ -1386,7 +1368,11 @@ mod tests {
             (L1BlockSelectionConfig::default(), Some(20), 70, 90),
             (L1BlockSelectionConfig::default(), Some(20), 90, 100),
             (
-                L1BlockSelectionConfig { tag: L1BlockTag::Latest, confirmations: 10 },
+                L1BlockSelectionConfig {
+                    tag: L1BlockTag::Latest,
+                    confirmations: 10,
+                    ..Default::default()
+                },
                 Some(20),
                 125,
                 130,
@@ -1439,9 +1425,7 @@ mod tests {
                 }
             })
             .await;
-            if let Some(buffer) = buffer {
-                rpc.fetcher.l1_head_buffer = buffer;
-            }
+            rpc.fetcher.l1_selection.head_buffer = buffer;
             assert_eq!(
                 rpc.fetcher.calculate_safe_l1_head(50, false).await.unwrap(),
                 Header { number: expected_head, ..Default::default() }.hash_slow()
@@ -1449,21 +1433,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn l1_head_buffer_from_env_parses_and_defaults() {
-        // Only this test sets `L1_HEAD_BUFFER`, so no env lock is needed.
-        std::env::remove_var(L1_HEAD_BUFFER_ENV);
-        assert_eq!(l1_head_buffer_from_env().unwrap(), 0);
-        std::env::set_var(L1_HEAD_BUFFER_ENV, " 0 ");
-        assert_eq!(l1_head_buffer_from_env().unwrap(), 0);
-        std::env::set_var(L1_HEAD_BUFFER_ENV, " 20 ");
-        assert_eq!(l1_head_buffer_from_env().unwrap(), 20);
-        for raw in ["-1", "abc", ""] {
-            std::env::set_var(L1_HEAD_BUFFER_ENV, raw);
-            let err = l1_head_buffer_from_env().unwrap_err().to_string();
-            assert!(err.contains(L1_HEAD_BUFFER_ENV), "{err}");
+    #[tokio::test]
+    async fn timestamp_fallback_uses_its_own_default_buffer() {
+        let mut rpc = TestRpc::new(L1BlockSelectionConfig::default(), |path, request| {
+            if path == "/node" {
+                return json!({ "error": { "code": -32601, "message": "RPC unavailable" } });
+            }
+            let number = match request["params"][0].as_str().unwrap() {
+                "finalized" => 330,
+                hex => u64::from_str_radix(hex.trim_start_matches("0x"), 16).unwrap(),
+            };
+            let mut block = block_response(number);
+            let timestamp = if path == "/l2" { 1200 } else { number * 12 };
+            block["result"]["timestamp"] = json!(format!("0x{timestamp:x}"));
+            block
+        })
+        .await;
+
+        // The L2 timestamp + 40 minutes maps to L1 #300. A batch posted at #310
+        // is covered by the fallback default, even when SafeDB stays unavailable.
+        for (buffer, expected_head) in
+            [(None, 320), (Some(0), 300), (Some(5), 305), (Some(50), 330)]
+        {
+            rpc.fetcher.l1_selection.head_buffer = buffer;
+            let header = Header {
+                number: expected_head,
+                timestamp: expected_head * 12,
+                ..Default::default()
+            };
+            assert_eq!(
+                rpc.fetcher.calculate_safe_l1_head(50, true).await.unwrap(),
+                header.hash_slow()
+            );
         }
-        std::env::remove_var(L1_HEAD_BUFFER_ENV);
     }
 
     fn test_rollup_config(chain_id: u64) -> RollupConfig {
