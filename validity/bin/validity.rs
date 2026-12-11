@@ -50,6 +50,7 @@ async fn main() -> Result<()> {
         tag = ?l1_selection.tag,
         confirmations = l1_selection.confirmations,
         is_default = l1_selection.is_default(),
+        l1_head_buffer_override = ?l1_selection.head_buffer,
         "L1 block selection configured"
     );
 
