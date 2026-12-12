@@ -3,12 +3,16 @@ package bootstrap
 import (
 	"context"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ethereum-optimism/optimism/op-devstack/devtest"
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 	opspresets "github.com/succinctlabs/op-succinct/presets"
 	"github.com/succinctlabs/op-succinct/utils"
 )
@@ -57,7 +61,8 @@ func TestFaultProofProposerAndChallenger_SystemUp(gt *testing.T) {
 // TestFaultProofProposer_CreatesFirstGame verifies the proposer creates and proves a game.
 func TestFaultProofProposer_CreatesFirstGame(gt *testing.T) {
 	t := devtest.ParallelT(gt)
-	sys := opspresets.NewFaultProofSystem(t, opspresets.DefaultFPProposerConfig(), opspresets.DefaultL2ChainConfig())
+	cfg := opspresets.DefaultFPProposerConfig()
+	sys := opspresets.NewFaultProofSystem(t, cfg, opspresets.DefaultL2ChainConfig())
 	require := t.Require()
 	logger := t.Logger()
 	ctx, cancel := context.WithTimeout(t.Ctx(), utils.ShortTimeout())
@@ -73,6 +78,24 @@ func TestFaultProofProposer_CreatesFirstGame(gt *testing.T) {
 
 	fdg, err := utils.NewFdgClient(sys.L1EL.EthClient(), game.Proxy)
 	require.NoError(err, "failed to create Fault Dispute Game client")
+
+	startBlock, startRoot, err := fdg.StartingOutputRoot(ctx)
+	require.NoError(err)
+	require.NoError(utils.VerifyOutputRoot(ctx, sys.L2EL.Escape().L2EthClient(), startBlock, startRoot),
+		"initial anchor must match the local L2 state")
+
+	asrAddr, err := fdg.AnchorStateRegistryAddr(ctx)
+	require.NoError(err)
+	delayData, err := sys.L1EL.EthClient().Call(ctx, ethereum.CallMsg{
+		To:   &asrAddr,
+		Data: crypto.Keccak256([]byte("disputeGameFinalityDelaySeconds()"))[:4],
+	}, rpc.LatestBlockNumber)
+	require.NoError(err, "failed to read the deployed registry's finality delay")
+	require.Len(delayData, 32)
+	delay := new(big.Int).SetBytes(delayData)
+	logger.Info("Deployed anchor configuration", "registry", asrAddr, "finalityDelay", delay)
+	require.Equal(new(big.Int).SetUint64(cfg.DisputeGameFinalityDelaySecs), delay,
+		"deployed finality delay must match the test configuration")
 
 	// Verify parent index
 	parentIdx, err := fdg.ParentIndex(ctx)
