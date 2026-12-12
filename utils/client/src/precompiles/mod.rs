@@ -395,56 +395,6 @@ mod tests {
         assert!(result.is_some());
     }
 
-    // ===== Cycle Tracker Name Tests =====
-
-    #[test]
-    fn test_precompile_tracker_name_bn_add() {
-        assert_eq!(
-            get_precompile_tracker_name(&PrecompileId::Bn254Add),
-            Some(cycle_tracker::names::BN_ADD)
-        );
-    }
-
-    #[test]
-    fn test_precompile_tracker_name_bn_mul() {
-        assert_eq!(
-            get_precompile_tracker_name(&PrecompileId::Bn254Mul),
-            Some(cycle_tracker::names::BN_MUL)
-        );
-    }
-
-    #[test]
-    fn test_precompile_tracker_name_bn_pair() {
-        assert_eq!(
-            get_precompile_tracker_name(&PrecompileId::Bn254Pairing),
-            Some(cycle_tracker::names::BN_PAIR)
-        );
-    }
-
-    #[test]
-    fn test_precompile_tracker_name_ecrecover() {
-        assert_eq!(
-            get_precompile_tracker_name(&PrecompileId::EcRec),
-            Some(cycle_tracker::names::EC_RECOVER)
-        );
-    }
-
-    #[test]
-    fn test_precompile_tracker_name_p256verify() {
-        assert_eq!(
-            get_precompile_tracker_name(&PrecompileId::P256Verify),
-            Some(cycle_tracker::names::P256_VERIFY)
-        );
-    }
-
-    #[test]
-    fn test_precompile_tracker_name_kzg_eval() {
-        assert_eq!(
-            get_precompile_tracker_name(&PrecompileId::KzgPointEvaluation),
-            Some(cycle_tracker::names::KZG_EVAL)
-        );
-    }
-
     #[test]
     fn test_unknown_precompile_returns_none() {
         // SHA256 is a precompile but not accelerated/tracked
@@ -455,19 +405,20 @@ mod tests {
     // ===== Consistency Tests =====
 
     #[test]
-    fn test_tracked_precompile_ids_have_tracker_names() {
-        let tracked_ids = [
-            PrecompileId::Bn254Add,
-            PrecompileId::Bn254Mul,
-            PrecompileId::Bn254Pairing,
-            PrecompileId::EcRec,
-            PrecompileId::P256Verify,
-            PrecompileId::KzgPointEvaluation,
-        ];
+    fn test_precompile_tracker_names_and_keys() {
+        use cycle_tracker::{keys, names, PREFIX};
 
-        for id in &tracked_ids {
-            let tracker = get_precompile_tracker_name(id);
-            assert!(tracker.is_some(), "Precompile {id:?} is missing a cycle tracker name",);
+        for (id, name, key) in [
+            (PrecompileId::Bn254Add, names::BN_ADD, keys::BN_ADD),
+            (PrecompileId::Bn254Mul, names::BN_MUL, keys::BN_MUL),
+            (PrecompileId::Bn254Pairing, names::BN_PAIR, keys::BN_PAIR),
+            (PrecompileId::EcRec, names::EC_RECOVER, keys::EC_RECOVER),
+            (PrecompileId::P256Verify, names::P256_VERIFY, keys::P256_VERIFY),
+            (PrecompileId::KzgPointEvaluation, names::KZG_EVAL, keys::KZG_EVAL),
+        ] {
+            assert_eq!(get_precompile_tracker_name(&id), Some(name), "{id:?}");
+            assert_eq!(key, format!("{PREFIX}{name}"), "{id:?}");
+            assert!(!key.contains([' ', '_']), "Invalid tracker key {key}");
         }
     }
 
@@ -648,60 +599,5 @@ mod tests {
                 "{spec:?} must use canonical Granite BN254 pairing limits",
             );
         }
-    }
-
-    #[test]
-    fn test_tracker_keys_match_expected_format() {
-        let expected_keys = [
-            cycle_tracker::keys::BN_ADD,
-            cycle_tracker::keys::BN_MUL,
-            cycle_tracker::keys::BN_PAIR,
-            cycle_tracker::keys::EC_RECOVER,
-            cycle_tracker::keys::P256_VERIFY,
-            cycle_tracker::keys::KZG_EVAL,
-        ];
-
-        for key in &expected_keys {
-            assert!(
-                key.starts_with(cycle_tracker::PREFIX),
-                "Key '{}' should start with '{}'",
-                key,
-                cycle_tracker::PREFIX
-            );
-            assert!(!key.contains(' '), "Key '{}' contains spaces", key);
-            assert!(
-                !key[cycle_tracker::PREFIX.len()..].contains('_'),
-                "Key '{}' contains underscores (should use dashes)",
-                key
-            );
-        }
-    }
-
-    #[test]
-    fn test_names_and_keys_are_consistent() {
-        assert_eq!(
-            cycle_tracker::keys::BN_ADD,
-            format!("{}{}", cycle_tracker::PREFIX, cycle_tracker::names::BN_ADD)
-        );
-        assert_eq!(
-            cycle_tracker::keys::BN_MUL,
-            format!("{}{}", cycle_tracker::PREFIX, cycle_tracker::names::BN_MUL)
-        );
-        assert_eq!(
-            cycle_tracker::keys::BN_PAIR,
-            format!("{}{}", cycle_tracker::PREFIX, cycle_tracker::names::BN_PAIR)
-        );
-        assert_eq!(
-            cycle_tracker::keys::EC_RECOVER,
-            format!("{}{}", cycle_tracker::PREFIX, cycle_tracker::names::EC_RECOVER)
-        );
-        assert_eq!(
-            cycle_tracker::keys::P256_VERIFY,
-            format!("{}{}", cycle_tracker::PREFIX, cycle_tracker::names::P256_VERIFY)
-        );
-        assert_eq!(
-            cycle_tracker::keys::KZG_EVAL,
-            format!("{}{}", cycle_tracker::PREFIX, cycle_tracker::names::KZG_EVAL)
-        );
     }
 }

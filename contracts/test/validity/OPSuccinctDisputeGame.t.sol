@@ -146,16 +146,13 @@ contract OPSuccinctDisputeGameTest is Test, Utils {
         assertEq(game.version(), "v4.1.0");
         assertEq(game.gameCreator(), address(l2OutputOracle));
         assertEq(game.rootClaim().raw(), rootClaim);
+        assertEq(game.rootClaimByChainId(block.chainid).raw(), rootClaim);
         assertEq(game.l2SequenceNumber(), l2BlockNumber);
         assertEq(game.l1BlockNumber(), l1BlockNumber);
         assertEq(game.proverAddress(), proposer);
         assertEq(game.configName(), l2OutputOracle.GENESIS_CONFIG_NAME());
         assertEq(keccak256(game.proof()), keccak256(bytes("")));
         assertEq(uint8(game.status()), uint8(GameStatus.DEFENDER_WINS));
-    }
-
-    function testRootClaimByChainId() public view {
-        assertEq(game.rootClaimByChainId(block.chainid).raw(), rootClaim);
     }
 
     // =========================================

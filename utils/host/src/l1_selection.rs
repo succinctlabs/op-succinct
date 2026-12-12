@@ -157,34 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn default_is_finalized_zero() {
-        let cfg = L1BlockSelectionConfig::default();
-        assert_eq!(cfg.tag, L1BlockTag::Finalized);
-        assert_eq!(cfg.confirmations, 0);
-        assert!(cfg.is_default());
-    }
-
-    #[test]
-    fn from_env_empty_env_yields_default() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_env();
-        let cfg = L1BlockSelectionConfig::from_env().unwrap();
-        assert!(cfg.is_default());
-    }
-
-    #[test]
-    fn from_env_parses_safe() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_env();
-        std::env::set_var(L1_BLOCK_TAG_ENV, "safe");
-        let cfg = L1BlockSelectionConfig::from_env().unwrap();
-        assert_eq!(cfg.tag, L1BlockTag::Safe);
-        assert_eq!(cfg.confirmations, 0);
-        assert!(!cfg.is_default());
-        clear_env();
-    }
-
-    #[test]
     fn from_env_parses_latest_with_confirmations() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_env();
@@ -201,7 +173,12 @@ mod tests {
     fn head_buffer_distinguishes_unset_from_zero() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_env();
-        assert_eq!(L1BlockSelectionConfig::from_env().unwrap().head_buffer, None);
+        let config = L1BlockSelectionConfig::from_env().unwrap();
+        assert_eq!(config, L1BlockSelectionConfig::default());
+        assert_eq!(config.tag, L1BlockTag::Finalized);
+        assert_eq!(config.confirmations, 0);
+        assert_eq!(config.head_buffer, None);
+        assert!(config.is_default());
         for (raw, expected) in [(" 0 ", 0), ("20", 20)] {
             std::env::set_var(L1_HEAD_BUFFER_ENV, raw);
             let config = L1BlockSelectionConfig::from_env().unwrap();
@@ -223,34 +200,27 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_env();
         std::env::set_var(L1_BLOCK_TAG_ENV, "SAFE");
-        assert_eq!(L1BlockSelectionConfig::from_env().unwrap().tag, L1BlockTag::Safe);
+        let config = L1BlockSelectionConfig::from_env().unwrap();
+        assert_eq!(config.tag, L1BlockTag::Safe);
+        assert_eq!(config.confirmations, 0);
+        assert!(!config.is_default());
         std::env::set_var(L1_BLOCK_TAG_ENV, "FiNaLiZeD");
         assert_eq!(L1BlockSelectionConfig::from_env().unwrap().tag, L1BlockTag::Finalized);
         clear_env();
     }
 
     #[test]
-    fn from_env_rejects_invalid_tag() {
+    fn from_env_reports_invalid_variable_and_value() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_env();
-        std::env::set_var(L1_BLOCK_TAG_ENV, "xyz");
-        let err = L1BlockSelectionConfig::from_env().unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains(L1_BLOCK_TAG_ENV), "error should name env var: {msg}");
-        assert!(msg.contains("xyz"), "error should include offending value: {msg}");
-        clear_env();
-    }
-
-    #[test]
-    fn from_env_rejects_non_numeric_confirmations() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_env();
-        std::env::set_var(L1_CONFIRMATIONS_ENV, "abc");
-        let err = L1BlockSelectionConfig::from_env().unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains(L1_CONFIRMATIONS_ENV), "error should name env var: {msg}");
-        assert!(msg.contains("abc"), "error should include offending value: {msg}");
-        clear_env();
+        for (key, value) in [(L1_BLOCK_TAG_ENV, "xyz"), (L1_CONFIRMATIONS_ENV, "abc")] {
+            std::env::set_var(key, value);
+            let err = L1BlockSelectionConfig::from_env().unwrap_err();
+            std::env::remove_var(key);
+            let msg = format!("{err:#}");
+            assert!(msg.contains(key), "error should name env var: {msg}");
+            assert!(msg.contains(value), "error should include offending value: {msg}");
+        }
     }
 
     #[test]
