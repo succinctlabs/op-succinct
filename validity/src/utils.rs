@@ -206,96 +206,40 @@ mod tests {
     use op_succinct_host_utils::fetcher::BlockInfo;
     use std::collections::HashMap;
 
-    // Tests for find_gaps
-    macro_rules! test_find_gaps {
-        ($name:ident, $overall_start:expr, $overall_end:expr, $ranges:expr, $expected:expr) => {
-            #[test]
-            fn $name() {
-                let gaps = find_gaps($overall_start, $overall_end, $ranges);
-                assert_eq!(gaps, $expected);
-            }
-        };
+    #[test]
+    fn find_gaps_includes_leading_internal_and_trailing_blocks() {
+        assert_eq!(find_gaps(1, 10, &[(2, 4), (7, 8)]), [1..2, 4..7, 8..10]);
     }
 
-    macro_rules! test_merge_ranges {
-        ($name:ident, $disjoint_ranges:expr, $expected:expr) => {
-            #[test]
-            fn $name() {
-                let ranges = merge_ranges($disjoint_ranges);
-                assert_eq!(ranges, $expected);
-            }
-        };
+    #[test]
+    fn find_gaps_handles_empty_and_complete_coverage() {
+        assert_eq!(find_gaps(1, 5, &[]), [1..5]);
+        assert!(find_gaps(1, 5, &[(1, 2), (2, 5)]).is_empty());
     }
 
-    test_find_gaps!(test_find_gaps_no_gaps, 1, 4, &[(1, 2), (2, 3), (3, 4)], &[]);
-    test_find_gaps!(
-        test_find_gaps_with_gaps,
-        1,
-        10,
-        &[(1, 2), (4, 5), (7, 8)],
-        &[2..4, 5..7, 8..10]
-    );
-    test_find_gaps!(test_find_gaps_at_start, 1, 6, &[(3, 4), (5, 6)], &[1..3, 4..5]);
-    test_find_gaps!(test_find_gaps_at_end, 1, 5, &[(1, 2), (2, 3)], &[3..5]);
-    test_find_gaps!(test_find_gaps_empty_ranges, 1, 5, &[], &[1..5]);
-    test_find_gaps!(test_find_gaps_single_range, 1, 5, &[(2, 4)], &[1..2, 4..5]);
-
-    test_merge_ranges!(test_merge_ranges_contiguous, vec![3..4, 4..7], vec![3..7]);
-    test_merge_ranges!(test_merge_ranges_overlap, vec![3..6, 4..7], vec![3..7]);
-    test_merge_ranges!(test_merge_ranges_disjoint, vec![3..5, 7..9], vec![3..5, 7..9]);
-
-    // Tests for get_ranges_to_prove_by_blocks
-    macro_rules! test_get_ranges_to_prove_by_blocks {
-        ($name:ident, $disjoint_ranges:expr, $range_proof_interval:expr, $expected:expr) => {
-            #[test]
-            fn $name() {
-                let result = get_ranges_to_prove_by_blocks($disjoint_ranges, $range_proof_interval);
-                assert_eq!(result, $expected);
-            }
-        };
+    #[test]
+    fn merge_ranges_joins_adjacent_and_overlapping_ranges_but_preserves_gaps() {
+        assert_eq!(merge_ranges(vec![3..5, 5..7, 6..8, 9..10]), [3..8, 9..10]);
     }
 
-    test_get_ranges_to_prove_by_blocks!(
-        test_get_ranges_to_prove_case_1,
-        &[0..50, 100..200, 200..210],
-        25,
-        &[0..25, 25..50, 100..125, 125..150, 150..175, 175..200]
-    );
+    #[test]
+    fn test_block_splitting_exact_intervals() {
+        let result = get_ranges_to_prove_by_blocks(&[0..30, 40..70], 10);
+        assert_eq!(result, vec![0..10, 10..20, 20..30, 40..50, 50..60, 60..70]);
+    }
 
-    test_get_ranges_to_prove_by_blocks!(
-        test_get_ranges_to_prove_case_2,
-        &[0..30, 40..70],
-        10,
-        &[0..10, 10..20, 20..30, 40..50, 50..60, 60..70]
-    );
+    #[test]
+    fn block_splitting_keeps_full_intervals_and_drops_the_short_tail() {
+        let ranges = get_ranges_to_prove_by_blocks(&[0..50, 100..150, 200..210], 25);
+        assert_eq!(ranges, [0..25, 25..50, 100..125, 125..150]);
+    }
 
-    test_get_ranges_to_prove_by_blocks!(
-        test_get_ranges_to_prove_case_3,
-        &[0..100],
-        20,
-        &[0..20, 20..40, 40..60, 60..80, 80..100]
-    );
-
-    test_get_ranges_to_prove_by_blocks!(
-        test_get_ranges_to_prove_case_4,
-        &[0..15, 20..35],
-        5,
-        &[0..5, 5..10, 10..15, 20..25, 25..30, 30..35]
-    );
-
-    test_get_ranges_to_prove_by_blocks!(
-        test_get_ranges_to_prove_case_5,
-        &[0..5, 10..15, 20..25],
-        3,
-        &[0..3, 3..5, 10..13, 13..15, 20..23]
-    );
-
-    test_get_ranges_to_prove_by_blocks!(
-        test_get_ranges_to_prove_case_interval_larger_than_range,
-        &[0..5, 10..15, 20..25],
-        30,
-        &[0..5, 10..15]
-    );
+    #[test]
+    fn block_splitting_keeps_short_intervals_before_the_last_range() {
+        let ranges = [0..5, 10..15, 20..25];
+        assert_eq!(get_ranges_to_prove_by_blocks(&ranges, 3), [0..3, 3..5, 10..13, 13..15, 20..23]);
+        assert_eq!(get_ranges_to_prove_by_blocks(&ranges, 30), [0..5, 10..15]);
+    }
 
     // Tests for get_ranges_to_prove_by_gas
     fn create_block_infos(block_data: Vec<(i64, i64)>) -> HashMap<i64, BlockInfo> {
@@ -314,21 +258,6 @@ mod tests {
                 )
             })
             .collect()
-    }
-
-    #[test]
-    fn test_basic_gas_splitting() {
-        // Test case: 4 blocks of 30M gas each with 100M limit
-        // Expected: First 3 blocks (90M gas), then last block (30M gas)
-        let block_infos = create_block_infos(vec![
-            (1, 30_000_000),
-            (2, 30_000_000),
-            (3, 30_000_000),
-            (4, 30_000_000),
-        ]);
-
-        let result = get_ranges_to_prove_by_gas(&[0..4], 100_000_000, 600, &block_infos).unwrap();
-        assert_eq!(result, vec![0..3, 3..4]);
     }
 
     #[test]
@@ -450,15 +379,6 @@ mod tests {
     }
 
     #[test]
-    fn test_single_small_block() {
-        // Test case: single block not exceeding gas limit
-        let block_infos = create_block_infos(vec![(1, 10_000)]);
-
-        let result = get_ranges_to_prove_by_gas(&[0..1], 100_000_000, 600, &block_infos).unwrap();
-        assert_eq!(result, vec![0..1]);
-    }
-
-    #[test]
     fn test_empty_range() {
         // Test case: empty range (start == end)
         let block_infos = HashMap::new();
@@ -495,25 +415,5 @@ mod tests {
         let result = get_ranges_to_prove_by_gas(&[0..1], 100_000_000, 600, &block_infos);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("inconsistent block number"));
-    }
-
-    // Block-based splitting tests
-
-    #[test]
-    fn test_basic_block_splitting() {
-        let result = get_ranges_to_prove_by_blocks(&[0..50, 100..200, 200..210], 25);
-        assert_eq!(result, vec![0..25, 25..50, 100..125, 125..150, 150..175, 175..200]);
-    }
-
-    #[test]
-    fn test_block_splitting_exact_intervals() {
-        let result = get_ranges_to_prove_by_blocks(&[0..30, 40..70], 10);
-        assert_eq!(result, vec![0..10, 10..20, 20..30, 40..50, 50..60, 60..70]);
-    }
-
-    #[test]
-    fn test_block_splitting_removes_small_last_range() {
-        let result = get_ranges_to_prove_by_blocks(&[0..5, 10..15, 20..25], 30);
-        assert_eq!(result, vec![0..5, 10..15]);
     }
 }

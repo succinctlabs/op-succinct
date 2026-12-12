@@ -568,50 +568,50 @@ pub fn check_status(status: i32) -> ProofStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::rstest;
     use std::time::Duration;
 
-    #[rstest]
-    #[case::ok(30, 60, ProvingTimeout::Ok)]
-    #[case::at_limit(60, 60, ProvingTimeout::Ok)]
-    #[case::exceeded(61, 60, ProvingTimeout::Exceeded { elapsed_secs: 61 })]
-    fn test_timeout(#[case] elapsed: u64, #[case] limit: u64, #[case] expected: ProvingTimeout) {
-        let result = check_timeout(Duration::from_secs(elapsed), Duration::from_secs(limit));
-        assert_eq!(result, expected);
+    #[test]
+    fn proving_timeout_allows_the_limit() {
+        let limit = Duration::from_secs(60);
+        assert_eq!(check_timeout(limit, limit), ProvingTimeout::Ok);
+        assert_eq!(
+            check_timeout(Duration::from_secs(61), limit),
+            ProvingTimeout::Exceeded { elapsed_secs: 61 }
+        );
     }
 
-    #[rstest]
-    #[case::not_mainnet(false, FulfillmentStatus::Requested as i32, 2000, AuctionTimeout::Skip)]
-    #[case::assigned(true, FulfillmentStatus::Assigned as i32, 2000, AuctionTimeout::Skip)]
-    #[case::fulfilled(true, FulfillmentStatus::Fulfilled as i32, 2000, AuctionTimeout::Skip)]
-    #[case::within(true, FulfillmentStatus::Requested as i32, 1050, AuctionTimeout::Ok)]
-    #[case::at_limit(true, FulfillmentStatus::Requested as i32, 1060, AuctionTimeout::Ok)]
-    #[case::exceeded(true, FulfillmentStatus::Requested as i32, 1061, AuctionTimeout::Exceeded { elapsed_secs: 61 })]
-    fn test_auction(
-        #[case] is_mainnet: bool,
-        #[case] status: i32,
-        #[case] current_time: u64,
-        #[case] expected: AuctionTimeout,
-    ) {
-        let result = check_auction(is_mainnet, status, 1000, 60, current_time);
-        assert_eq!(result, expected);
+    #[test]
+    fn only_pending_mainnet_auctions_can_time_out() {
+        let requested = FulfillmentStatus::Requested as i32;
+        assert_eq!(check_auction(false, requested, 1000, 60, 2000), AuctionTimeout::Skip);
+        for status in [FulfillmentStatus::Assigned, FulfillmentStatus::Fulfilled] {
+            assert_eq!(check_auction(true, status as i32, 1000, 60, 2000), AuctionTimeout::Skip);
+        }
     }
 
-    #[rstest]
-    #[case::ok(2000, 1500, Deadline::Ok)]
-    #[case::at_limit(2000, 2000, Deadline::Exceeded { deadline: 2000 })]
-    #[case::exceeded(2000, 2001, Deadline::Exceeded { deadline: 2000 })]
-    fn test_deadline(#[case] deadline: u64, #[case] current: u64, #[case] expected: Deadline) {
-        assert_eq!(check_deadline(deadline, current), expected);
+    #[test]
+    fn auction_timeout_allows_the_limit() {
+        let requested = FulfillmentStatus::Requested as i32;
+        assert_eq!(check_auction(true, requested, 1000, 60, 1060), AuctionTimeout::Ok);
+        assert_eq!(
+            check_auction(true, requested, 1000, 60, 1061),
+            AuctionTimeout::Exceeded { elapsed_secs: 61 }
+        );
     }
 
-    #[rstest]
-    #[case::ready(FulfillmentStatus::Fulfilled as i32, ProofStatus::Ready)]
-    #[case::failed(FulfillmentStatus::Unfulfillable as i32, ProofStatus::Failed)]
-    #[case::pending_assigned(FulfillmentStatus::Assigned as i32, ProofStatus::Pending)]
-    #[case::pending_requested(FulfillmentStatus::Requested as i32, ProofStatus::Pending)]
-    #[case::pending_unknown(999, ProofStatus::Pending)]
-    fn test_status(#[case] status: i32, #[case] expected: ProofStatus) {
-        assert_eq!(check_status(status), expected);
+    #[test]
+    fn proof_deadline_expires_at_the_limit() {
+        assert_eq!(check_deadline(2000, 1999), Deadline::Ok);
+        assert_eq!(check_deadline(2000, 2000), Deadline::Exceeded { deadline: 2000 });
+        assert_eq!(check_deadline(2000, 2001), Deadline::Exceeded { deadline: 2000 });
+    }
+
+    #[test]
+    fn only_terminal_statuses_end_polling() {
+        assert_eq!(check_status(FulfillmentStatus::Fulfilled as i32), ProofStatus::Ready);
+        assert_eq!(check_status(FulfillmentStatus::Unfulfillable as i32), ProofStatus::Failed);
+        assert_eq!(check_status(FulfillmentStatus::Requested as i32), ProofStatus::Pending);
+        assert_eq!(check_status(FulfillmentStatus::Assigned as i32), ProofStatus::Pending);
+        assert_eq!(check_status(999), ProofStatus::Pending);
     }
 }

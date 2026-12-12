@@ -54,6 +54,8 @@ contract OPSuccinctL2OutputOracleFallbackTest is Test, Utils {
     }
 
     function testFallbackProposal_TimeoutElapsed_NonApprovedCanPropose() public {
+        assertEq(l2oo.fallbackTimeout(), FALLBACK_TIMEOUT);
+
         // Get the next block number to propose
         uint256 nextBlockNumber = l2oo.nextBlockNumber();
         bytes32 outputRoot = keccak256("test_output");
@@ -138,12 +140,9 @@ contract OPSuccinctL2OutputOracleFallbackTest is Test, Utils {
         assertEq(l2oo.getL2Output(l2oo.latestOutputIndex()).outputRoot, outputRoot);
     }
 
-    function testLastProposalTimestamp_InitialState() public view {
-        // Initially, lastProposalTimestamp should return the starting timestamp
+    function testLastProposalTimestamp_TracksProposalTime() public {
         assertEq(l2oo.lastProposalTimestamp(), startingTimestamp);
-    }
 
-    function testLastProposalTimestamp_AfterProposal() public {
         // Make a proposal
         uint256 nextBlockNumber = l2oo.nextBlockNumber();
         bytes32 outputRoot = keccak256("test_output");
@@ -160,11 +159,6 @@ contract OPSuccinctL2OutputOracleFallbackTest is Test, Utils {
 
         // lastProposalTimestamp should now return the proposal time
         assertEq(l2oo.lastProposalTimestamp(), proposalTime);
-    }
-
-    function testFallbackProposalTimeout_Getter() public view {
-        // Test that the getter returns the correct timeout value
-        assertEq(l2oo.fallbackTimeout(), FALLBACK_TIMEOUT);
     }
 }
 

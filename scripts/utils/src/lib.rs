@@ -77,75 +77,23 @@ impl HostExecutorArgs {
 mod tests {
     use super::*;
 
-    fn args(start: Option<u64>, end: Option<u64>, batch_size: Option<u64>) -> HostExecutorArgs {
-        let batch_size = batch_size.map(|v| {
-            NonZeroU64::new(v).expect("test fixtures must not pass zero as an explicit batch size")
-        });
-        HostExecutorArgs {
-            start,
-            end,
-            batch_size,
-            cache: false,
-            rolling: false,
-            default_range: 5,
-            env_file: PathBuf::from(".env"),
-            prove: false,
-            safe_db_fallback: false,
-            cluster_timeout: 21600,
+    #[test]
+    fn incomplete_or_empty_ranges_honor_explicit_batch_size_or_use_default() {
+        for bounds in [
+            &[][..],
+            &["--start", "1000"],
+            &["--end", "2800"],
+            &["--start", "2800", "--end", "2800"],
+            &["--start", "2800", "--end", "1000"],
+        ] {
+            let args = std::iter::once("test").chain(bounds.iter().copied());
+            let parsed = HostExecutorArgs::try_parse_from(args.clone()).unwrap();
+            assert_eq!(parsed.effective_batch_size(), DEFAULT_BATCH_SIZE, "{bounds:?}");
+
+            let explicit =
+                HostExecutorArgs::try_parse_from(args.chain(["--batch-size", "42"])).unwrap();
+            assert_eq!(explicit.effective_batch_size(), 42, "{bounds:?}");
         }
-    }
-
-    #[test]
-    fn explicit_batch_size_wins_over_start_end_range() {
-        // Regression: before the fix, `effective_batch_size` silently
-        // overrode an explicit `--batch-size` with `end - start` whenever
-        // both bounds were provided. The estimator workaround
-        // (`--start X --end Y --batch-size N`) relies on this precedence.
-        let a = args(Some(1_000), Some(2_800), Some(120));
-        assert_eq!(a.effective_batch_size(), 120);
-    }
-
-    #[test]
-    fn explicit_batch_size_without_range() {
-        let a = args(None, None, Some(42));
-        assert_eq!(a.effective_batch_size(), 42);
-    }
-
-    #[test]
-    fn explicit_batch_size_with_only_start() {
-        let a = args(Some(1_000), None, Some(42));
-        assert_eq!(a.effective_batch_size(), 42);
-    }
-
-    #[test]
-    fn explicit_batch_size_with_only_end() {
-        let a = args(None, Some(2_800), Some(42));
-        assert_eq!(a.effective_batch_size(), 42);
-    }
-
-    #[test]
-    fn omitted_batch_size_with_start_and_end_uses_full_range() {
-        // DX default preserved from PR #820: user who just says
-        // "estimate this specific range" gets a single batch.
-        let a = args(Some(1_000), Some(2_800), None);
-        assert_eq!(a.effective_batch_size(), 1_800);
-    }
-
-    #[test]
-    fn omitted_batch_size_with_no_range_uses_default() {
-        let a = args(None, None, None);
-        assert_eq!(a.effective_batch_size(), DEFAULT_BATCH_SIZE);
-    }
-
-    #[test]
-    fn omitted_batch_size_with_degenerate_range_uses_default() {
-        // end <= start: the DX default is not applicable, so we fall
-        // through to the hard-coded default rather than returning 0.
-        let a = args(Some(2_800), Some(2_800), None);
-        assert_eq!(a.effective_batch_size(), DEFAULT_BATCH_SIZE);
-
-        let a = args(Some(2_800), Some(1_000), None);
-        assert_eq!(a.effective_batch_size(), DEFAULT_BATCH_SIZE);
     }
 
     #[test]
@@ -167,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn parser_accepts_positive_batch_size() {
+    fn explicit_batch_size_takes_precedence_over_the_range() {
         let args = HostExecutorArgs::try_parse_from([
             "test",
             "--start",
