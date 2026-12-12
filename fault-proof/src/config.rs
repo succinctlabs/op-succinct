@@ -565,6 +565,7 @@ mod split_range_tests {
     #[rstest]
     #[case::single_split(range_split_count(1), 10, 20, &[(10, 20)])]
     #[case::offset_uneven(range_split_count(4), 5, 14, &[(5, 8), (8, 11), (11, 14)])]
+    #[case::short_last_range(range_split_count(4), 0, 10, &[(0, 3), (3, 6), (6, 9), (9, 10)])]
     #[case::large_splits_small_range(range_split_count(15), 0, 1, &[(0, 1)])]
     #[case::max_splits_exact(
         range_split_count(RangeSplitCount::MAX),

@@ -54,6 +54,8 @@ contract OPSuccinctL2OutputOracleFallbackTest is Test, Utils {
     }
 
     function testFallbackProposal_TimeoutElapsed_NonApprovedCanPropose() public {
+        assertEq(l2oo.fallbackTimeout(), FALLBACK_TIMEOUT);
+
         // Get the next block number to propose
         uint256 nextBlockNumber = l2oo.nextBlockNumber();
         bytes32 outputRoot = keccak256("test_output");
@@ -116,12 +118,31 @@ contract OPSuccinctL2OutputOracleFallbackTest is Test, Utils {
         assertEq(l2oo.getL2Output(l2oo.latestOutputIndex()).outputRoot, outputRoot);
     }
 
-    function testLastProposalTimestamp_InitialState() public view {
-        // Initially, lastProposalTimestamp should return the starting timestamp
-        assertEq(l2oo.lastProposalTimestamp(), startingTimestamp);
+    function testFallbackProposal_TimeoutElapsed_ApprovedCanStillPropose() public {
+        // Get the next block number to propose
+        uint256 nextBlockNumber = l2oo.nextBlockNumber();
+        bytes32 outputRoot = keccak256("test_output");
+
+        // Warp time to exceed the fallback timeout
+        uint256 lastProposalTime = l2oo.lastProposalTimestamp();
+        vm.warp(lastProposalTime + FALLBACK_TIMEOUT + 1);
+
+        // Checkpoint the current block hash
+        uint256 currentL1Block = block.number;
+        checkpointAndRoll(l2oo, currentL1Block);
+
+        // Approved proposer should still be able to propose after timeout
+        vm.prank(approvedProposer);
+        l2oo.proposeL2Output(genesisConfigName, outputRoot, nextBlockNumber, currentL1Block, proof, proverAddress);
+
+        // Verify the proposal was accepted
+        assertEq(l2oo.latestBlockNumber(), nextBlockNumber);
+        assertEq(l2oo.getL2Output(l2oo.latestOutputIndex()).outputRoot, outputRoot);
     }
 
-    function testLastProposalTimestamp_AfterProposal() public {
+    function testLastProposalTimestamp_TracksProposalTime() public {
+        assertEq(l2oo.lastProposalTimestamp(), startingTimestamp);
+
         // Make a proposal
         uint256 nextBlockNumber = l2oo.nextBlockNumber();
         bytes32 outputRoot = keccak256("test_output");

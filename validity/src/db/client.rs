@@ -1633,40 +1633,31 @@ mod tests {
 
     // ==================== Status Transition Tests ====================
 
-    mod status_transitions {
-        use super::*;
+    #[tokio::test]
+    async fn update_request_status_moves_the_request_and_refreshes_its_timestamp() {
+        let db = TestDb::new().await;
+        let c = db.client();
+        let mut req = RequestBuilder::new().range(100, 200).build();
+        // Use a fixed past timestamp so the assertion is independent of the database time zone.
+        req.created_at = chrono::DateTime::UNIX_EPOCH.naive_utc();
+        req.updated_at = req.created_at;
+        let id = c.insert_request(&req).await.unwrap();
 
-        /// Helper: insert a request and return its database ID.
-        async fn insert_and_get_id(c: &DriverDBClient, req: &OPSuccinctRequest) -> i64 {
-            c.insert_request(req).await.unwrap();
-            let requests = c
-                .fetch_requests_by_status(req.status, &default_commitment(), L1ID, L2ID)
-                .await
-                .unwrap();
-            requests.into_iter().find(|r| r.start_block == req.start_block).unwrap().id
-        }
+        c.update_request_status(id, RequestStatus::WitnessGeneration).await.unwrap();
 
-        #[tokio::test]
-        async fn test_update_request_status_updates_timestamp() {
-            let db = TestDb::new().await;
-            let c = db.client();
-
-            let req = RequestBuilder::new().range(100, 200).build();
-            let original_updated_at = req.updated_at;
-            let id = insert_and_get_id(c, &req).await;
-
-            // Small delay to ensure timestamp difference
-            tokio::time::sleep(Duration::from_millis(10)).await;
-
-            c.update_request_status(id, RequestStatus::Prove).await.unwrap();
-
-            let requests = c
-                .fetch_requests_by_status(RequestStatus::Prove, &default_commitment(), L1ID, L2ID)
-                .await
-                .unwrap();
-            let updated = requests.first().unwrap();
-            assert!(updated.updated_at > original_updated_at);
-        }
+        assert_eq!(count(c, RequestStatus::Unrequested).await, 0);
+        let requests = c
+            .fetch_requests_by_status(
+                RequestStatus::WitnessGeneration,
+                &default_commitment(),
+                L1ID,
+                L2ID,
+            )
+            .await
+            .unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].id, id);
+        assert!(requests[0].updated_at > req.updated_at);
     }
 
     // ==================== Request Count Tests ====================

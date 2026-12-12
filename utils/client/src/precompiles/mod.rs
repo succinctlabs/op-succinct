@@ -353,6 +353,22 @@ mod tests {
         assert!(result.is_none());
     }
 
+    /// Test out-of-gas handling for precompiles.
+    #[test]
+    fn test_run_out_of_gas() {
+        let mut ctx = create_test_context();
+        let mut precompiles = OpZkvmPrecompiles::new_with_spec(OpSpecId::BEDROCK);
+
+        let sha256_addr = revm::precompile::u64_to_address(2);
+        let call_inputs = create_call_inputs(sha256_addr, Bytes::from_static(b"test"), 0);
+
+        let result = precompiles.run(&mut ctx, &call_inputs).unwrap();
+        assert!(result.is_some());
+
+        let interpreter_result = result.unwrap();
+        assert_eq!(interpreter_result.result, InstructionResult::PrecompileOOG);
+    }
+
     /// Test SharedBuffer input handling.
     #[test]
     fn test_run_with_shared_buffer_empty() {
@@ -389,18 +405,20 @@ mod tests {
     // ===== Consistency Tests =====
 
     #[test]
-    fn test_tracked_precompile_ids_have_tracker_names() {
-        let tracked_ids = [
-            (PrecompileId::Bn254Add, cycle_tracker::names::BN_ADD),
-            (PrecompileId::Bn254Mul, cycle_tracker::names::BN_MUL),
-            (PrecompileId::Bn254Pairing, cycle_tracker::names::BN_PAIR),
-            (PrecompileId::EcRec, cycle_tracker::names::EC_RECOVER),
-            (PrecompileId::P256Verify, cycle_tracker::names::P256_VERIFY),
-            (PrecompileId::KzgPointEvaluation, cycle_tracker::names::KZG_EVAL),
-        ];
+    fn test_precompile_tracker_names_and_keys() {
+        use cycle_tracker::{keys, names, PREFIX};
 
-        for (id, expected_name) in tracked_ids {
-            assert_eq!(get_precompile_tracker_name(&id), Some(expected_name));
+        for (id, name, key) in [
+            (PrecompileId::Bn254Add, names::BN_ADD, keys::BN_ADD),
+            (PrecompileId::Bn254Mul, names::BN_MUL, keys::BN_MUL),
+            (PrecompileId::Bn254Pairing, names::BN_PAIR, keys::BN_PAIR),
+            (PrecompileId::EcRec, names::EC_RECOVER, keys::EC_RECOVER),
+            (PrecompileId::P256Verify, names::P256_VERIFY, keys::P256_VERIFY),
+            (PrecompileId::KzgPointEvaluation, names::KZG_EVAL, keys::KZG_EVAL),
+        ] {
+            assert_eq!(get_precompile_tracker_name(&id), Some(name), "{id:?}");
+            assert_eq!(key, format!("{PREFIX}{name}"), "{id:?}");
+            assert!(!key.contains([' ', '_']), "Invalid tracker key {key}");
         }
     }
 

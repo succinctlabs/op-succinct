@@ -146,6 +146,7 @@ contract OPSuccinctDisputeGameTest is Test, Utils {
         assertEq(game.version(), "v4.1.0");
         assertEq(game.gameCreator(), address(l2OutputOracle));
         assertEq(game.rootClaim().raw(), rootClaim);
+        assertEq(game.rootClaimByChainId(block.chainid).raw(), rootClaim);
         assertEq(game.l2SequenceNumber(), l2BlockNumber);
         assertEq(game.l1BlockNumber(), l1BlockNumber);
         assertEq(game.proverAddress(), proposer);

@@ -17,7 +17,7 @@ mod proposer_sync {
         rpc::client::RpcClient,
         transports::{TransportErrorKind, TransportFut},
     };
-    use alloy_eips::BlockId;
+    use alloy_eips::{BlockId, BlockNumberOrTag};
     use alloy_json_rpc::RequestPacket;
     use alloy_primitives::{Bytes, FixedBytes, Uint, U256};
     use alloy_provider::Provider;
@@ -34,6 +34,7 @@ mod proposer_sync {
         op_succinct_fault_dispute_game::OPSuccinctFaultDisputeGame::NoCreditToClaim,
     };
     use op_succinct_host_utils::host::OPSuccinctHost;
+    use op_succinct_signer_utils::NUM_CONFIRMATIONS;
     use rand::Rng;
     use rstest::rstest;
     use tower::ServiceExt;
@@ -60,6 +61,31 @@ mod proposer_sync {
             .get_game(U256::from(index))
             .await
             .with_context(|| format!("game {index} missing from cache"))
+    }
+
+    /// Service transactions need confirmation blocks while interval mining is disabled.
+    async fn create_and_confirm<H: OPSuccinctHost + Clone>(
+        proposer: &OPSuccinctProposer<fault_proof::L1Provider, H>,
+        block: U256,
+        parent: u32,
+    ) -> Result<()> {
+        let expected_count = proposer.factory.gameCount().call().await? + U256::from(1);
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            let mine_confirmations = async {
+                while proposer.factory.gameCount().call().await? < expected_count {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                for _ in 1..NUM_CONFIRMATIONS {
+                    let _: serde_json::Value =
+                        proposer.l1_provider.raw_request("evm_mine".into(), ()).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::try_join!(proposer.handle_game_creation(block, parent), mine_confirmations)?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("Service creation did not complete after mining confirmations")?
     }
 
     trait Assertion {
@@ -106,6 +132,480 @@ mod proposer_sync {
         }
     }
 
+    /// A reorg can replace a factory index without changing the factory game count.
+    #[rstest]
+    #[case::same_height(0, false, 0, false, false)]
+    #[case::lower_head(0, false, 0, false, true)]
+    #[case::advanced_head(2, false, 0, false, false)]
+    #[case::removed_game(0, true, 0, false, false)]
+    #[case::confirmed_head(0, false, 1, false, false)]
+    #[case::cached_before_first_sync(0, false, 0, true, false)]
+    #[tokio::test]
+    async fn test_sync_state_recovers_l1_reorg(
+        #[case] extra_blocks: u64,
+        #[case] remove_game: bool,
+        #[case] confirmations: u64,
+        #[case] cached_before_first_sync: bool,
+        #[case] lower_head: bool,
+    ) -> Result<()> {
+        let (env, mut proposer, init_bond) = setup().await?;
+        proposer.config.sync_l1_confirmations = confirmations;
+        let provider = &env.anvil.provider;
+        let _: serde_json::Value =
+            provider.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+        let _: serde_json::Value = provider.raw_request("evm_setAutomine".into(), [true]).await?;
+        let snapshot: String = provider.raw_request("evm_snapshot".into(), ()).await?;
+        let block = env.anvil.starting_l2_block_number + 1;
+        let root = env.compute_output_root_at_block(block).await?;
+        env.create_game(root, block, M, init_bond).await?;
+        let old_address = env.last_game_info().await?.1;
+        for _ in 0..(confirmations + u64::from(lower_head)) {
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        }
+        if cached_before_first_sync {
+            proposer.fetch_game(U256::ZERO, BlockId::latest()).await?;
+        } else {
+            proposer.sync_state().await?;
+        }
+        assert_eq!(proposer.state_snapshot().await.games, vec![(U256::ZERO, old_address)]);
+        let old_head = provider
+            .get_block_by_number(BlockNumberOrTag::Latest)
+            .await?
+            .context("missing original L1 head")?
+            .header;
+
+        assert!(provider.raw_request::<_, bool>("evm_revert".into(), [snapshot]).await?);
+        let _: serde_json::Value =
+            provider.raw_request("anvil_dropAllTransactions".into(), ()).await?;
+        let new_address = if remove_game {
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+            None
+        } else {
+            let root = env.compute_output_root_at_block(block + 1).await?;
+            env.create_game(root, block + 1, M, init_bond).await?;
+            Some(env.last_game_info().await?.1)
+        };
+        for _ in 0..confirmations {
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        }
+        let new_head = provider
+            .get_block_by_number(BlockNumberOrTag::Latest)
+            .await?
+            .context("missing replacement L1 head")?
+            .header;
+        assert_eq!(old_head.number, new_head.number + u64::from(lower_head));
+        assert_ne!(old_head.hash, new_head.hash);
+        assert_eq!(
+            env.factory()?.gameCount().call().await?,
+            U256::from(u8::from(!remove_game)),
+            "Replacement branch must contain only its intended game"
+        );
+        for _ in 0..extra_blocks {
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        }
+
+        // Recover immediately, then stay consistent as L1 advances further.
+        for _ in 0..3 {
+            proposer.sync_state().await?;
+            proposer.sync_state().await?;
+            let state = proposer.state_snapshot().await;
+            match new_address {
+                Some(address) => {
+                    assert_eq!(state.games, vec![(U256::ZERO, address)]);
+                    state.assert_canonical_head(Some(0), 2, env.anvil.starting_l2_block_number);
+                }
+                None => {
+                    state.assert_game_len(0);
+                    state.assert_anchor_index(None);
+                    state.assert_canonical_head(None, 0, env.anvil.starting_l2_block_number);
+                }
+            }
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        }
+        Ok(())
+    }
+
+    /// A stale backend must not hide a replacement chain and poison subsequent syncs.
+    #[rstest]
+    #[case::stale_number(false)]
+    #[case::missing_parent(true)]
+    #[tokio::test]
+    async fn test_sync_state_recovers_mixed_fork_headers(
+        #[case] lagging_parent: bool,
+    ) -> Result<()> {
+        let (mut env, mut proposer, init_bond) = setup().await?;
+        let original = env.anvil.provider.clone();
+        let _: serde_json::Value =
+            original.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+        let _: serde_json::Value = original.raw_request("evm_setAutomine".into(), [true]).await?;
+        let common_height = original.get_block_number().await?;
+        let block = env.anvil.starting_l2_block_number + 1;
+        env.create_game(env.compute_output_root_at_block(block).await?, block, M, init_bond)
+            .await?;
+        let old_address = env.last_game_info().await?.1;
+        proposer.sync_state().await?;
+        let old_height = original.get_block_number().await?;
+
+        // Keep the old node alive while a second node builds a different branch from their
+        // common parent. Every response below comes from one of these real nodes.
+        let replacement = alloy_node_bindings::Anvil::new()
+            .fork(&env.anvil.endpoint)
+            .fork_block_number(common_height)
+            .arg("--disable-code-size-limit")
+            .spawn();
+        let current = fault_proof::L1Provider::new_http(replacement.endpoint_url());
+        env.anvil.provider = current.clone();
+        env.anvil.endpoint = replacement.endpoint();
+        env.rpc_config.l1_rpc = replacement.endpoint_url();
+        env.create_game(
+            env.compute_output_root_at_block(block + 1).await?,
+            block + 1,
+            M,
+            init_bond,
+        )
+        .await?;
+        let new_address = env.last_game_info().await?.1;
+        assert_eq!(proposer.get_game(U256::ZERO).await.unwrap().address, old_address);
+        assert_eq!(
+            env.fault_dispute_game(new_address).await?.l2BlockNumber().call().await?,
+            U256::from(block + 1),
+        );
+        assert_eq!(env.factory()?.gameCount().call().await?, U256::ONE);
+        while current.get_block_number().await? <= old_height {
+            let _: serde_json::Value = current.raw_request("evm_mine".into(), ()).await?;
+        }
+
+        let stale = original.client().transport().clone();
+        let healthy = current.client().transport().clone();
+        let once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let transport = tower::service_fn(move |packet: RequestPacket| -> TransportFut<'static> {
+            let previous_height = match &packet {
+                RequestPacket::Single(request) if request.method() == "eth_getBlockByNumber" => {
+                    let params: serde_json::Value =
+                        serde_json::from_str(request.params().unwrap().get()).unwrap();
+                    params[0] == format!("0x{old_height:x}")
+                }
+                RequestPacket::Single(request)
+                    if lagging_parent && request.method() == "eth_getBlockByHash" =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            let transport =
+                if previous_height && once.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    stale.clone()
+                } else {
+                    healthy.clone()
+                };
+            Box::pin(transport.oneshot(packet))
+        });
+        let provider = fault_proof::L1Provider::new(RpcClient::new(transport, true));
+        proposer.factory = std::sync::Arc::new(fault_proof::contract::DisputeGameFactory::new(
+            *proposer.factory.address(),
+            provider.clone(),
+        ));
+        proposer.anchor_state_registry =
+            std::sync::Arc::new(fault_proof::contract::AnchorStateRegistry::new(
+                *proposer.anchor_state_registry.address(),
+                provider.clone(),
+            ));
+        proposer.l1_provider = provider;
+        proposer.config.l1_rpc = replacement.endpoint_url();
+        proposer.config.proposal_interval_in_blocks = 1;
+
+        // A transient RPC error is allowed, but healthy later passes must recover without
+        // restarting the proposer or clearing its cache from the test.
+        let mut result = proposer.sync_state().await;
+        for _ in 0..3 {
+            let _: serde_json::Value = current.raw_request("evm_mine".into(), ()).await?;
+            result = proposer.sync_state().await;
+        }
+        result.context("Sync did not recover after all requests returned the replacement fork")?;
+        assert_eq!(proposer.state_snapshot().await.games, vec![(U256::ZERO, new_address)]);
+        assert_eq!(
+            proposer.state_snapshot().await.canonical_head_l2_block,
+            U256::from(block + 1),
+            "Replacement game metadata must be refreshed even when its address is reused",
+        );
+        let (should_create, next_block, parent) = proposer.should_create_game().await?;
+        assert!(should_create);
+        create_and_confirm(&proposer, next_block, parent).await?;
+        proposer.sync_state().await?;
+        assert_eq!(env.factory()?.gameCount().call().await?, U256::from(2));
+        proposer.state_snapshot().await.assert_game_len(2);
+        Ok(())
+    }
+
+    /// Reorg recovery must release the duplicate guard for a game removed from L1.
+    #[tokio::test]
+    async fn test_sync_state_reorg_clears_orphan_creation_guard() -> Result<()> {
+        let (env, mut proposer, init_bond) = setup().await?;
+        proposer.config.proposal_interval_in_blocks = 1;
+        let provider = &env.anvil.provider;
+        let _: serde_json::Value =
+            provider.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+        let _: serde_json::Value = provider.raw_request("evm_setAutomine".into(), [true]).await?;
+        let snapshot: String = provider.raw_request("evm_snapshot".into(), ()).await?;
+        let block = env.anvil.starting_l2_block_number + 1;
+        create_and_confirm(&proposer, U256::from(block + 1), M).await?;
+        proposer.sync_state().await?;
+
+        assert!(provider.raw_request::<_, bool>("evm_revert".into(), [snapshot]).await?);
+        let _: serde_json::Value =
+            provider.raw_request("anvil_dropAllTransactions".into(), ()).await?;
+        let root = env.compute_output_root_at_block(block).await?;
+        env.create_game(root, block, M, init_bond).await?;
+        let replacement = env.last_game_info().await?.1;
+        for _ in 1..NUM_CONFIRMATIONS {
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        }
+        proposer.sync_state().await?;
+        assert_eq!(proposer.state_snapshot().await.games, vec![(U256::ZERO, replacement)]);
+        proposer.state_snapshot().await.assert_canonical_head(
+            Some(0),
+            1,
+            env.anvil.starting_l2_block_number,
+        );
+        assert_eq!(proposer.should_create_game().await?, (true, U256::from(block + 1), 0));
+        Ok(())
+    }
+
+    /// Reconcile an unseen creation after L1 either removes it or includes it again.
+    #[rstest]
+    #[case::removed(false)]
+    #[case::recreated(true)]
+    #[tokio::test]
+    async fn test_sync_state_reorg_clears_pending_creation_guard(
+        #[case] recreate: bool,
+    ) -> Result<()> {
+        let (env, mut proposer, init_bond) = setup().await?;
+        proposer.config.proposal_interval_in_blocks = 1;
+        proposer.config.sync_l1_confirmations = NUM_CONFIRMATIONS + 1;
+        let provider = &env.anvil.provider;
+        let _: serde_json::Value =
+            provider.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+        let _: serde_json::Value = provider.raw_request("evm_setAutomine".into(), [true]).await?;
+        let snapshot: String = provider.raw_request("evm_snapshot".into(), ()).await?;
+        let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        let old_parent = provider
+            .get_block_by_number(BlockNumberOrTag::Latest)
+            .await?
+            .context("missing original parent")?
+            .header;
+        let block = env.anvil.starting_l2_block_number + 1;
+        create_and_confirm(&proposer, U256::from(block), M).await?;
+        let old_address = env.last_game_info().await?.1;
+        proposer.sync_state().await?;
+        proposer.state_snapshot().await.assert_game_len(0);
+        assert!(!proposer.should_create_game().await?.0, "Unconfirmed game must keep its guard");
+
+        assert!(provider.raw_request::<_, bool>("evm_revert".into(), [snapshot]).await?);
+        let _: serde_json::Value =
+            provider.raw_request("anvil_dropAllTransactions".into(), ()).await?;
+        let _: serde_json::Value = provider
+            .raw_request("evm_setNextBlockTimestamp".into(), [old_parent.timestamp + 1])
+            .await?;
+        let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        let new_parent = provider
+            .get_block_by_number(BlockNumberOrTag::Latest)
+            .await?
+            .context("missing replacement parent")?
+            .header;
+        assert_eq!(old_parent.number, new_parent.number);
+        assert_ne!(old_parent.hash, new_parent.hash);
+        for _ in 0..NUM_CONFIRMATIONS {
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+        }
+        let mut before_reinclusion = None;
+        if recreate {
+            // Include the same proposal later, with a different parent block hash.
+            before_reinclusion =
+                Some(provider.raw_request::<_, String>("evm_snapshot".into(), ()).await?);
+            let root = env.compute_output_root_at_block(block).await?;
+            env.create_game(root, block, M, init_bond).await?;
+        } else {
+            assert!(provider.get_code_at(old_address).await?.is_empty());
+        }
+        proposer.sync_state().await?;
+        proposer.state_snapshot().await.assert_game_len(0);
+        if recreate {
+            assert!(
+                !proposer.should_create_game().await?.0,
+                "A re-included proposal must retain its guard even if its address changes"
+            );
+            assert!(
+                provider
+                    .raw_request::<_, bool>(
+                        "evm_revert".into(),
+                        [before_reinclusion.context("missing pre-inclusion snapshot")?]
+                    )
+                    .await?
+            );
+            let _: serde_json::Value =
+                provider.raw_request("anvil_dropAllTransactions".into(), ()).await?;
+            proposer.sync_state().await?;
+            assert!(
+                !proposer.should_create_game().await?.0,
+                "A tip below the last existence observation must retain the guard"
+            );
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+            proposer.sync_state().await?;
+            assert_eq!(proposer.should_create_game().await?, (true, U256::from(block), M));
+        } else {
+            assert_eq!(proposer.should_create_game().await?, (true, U256::from(block), M));
+        }
+        Ok(())
+    }
+
+    /// An older L1 tip must not erase a creation confirmed during or before the sync.
+    #[rstest]
+    #[case::already_created(false)]
+    #[case::created_during_sync(true)]
+    #[tokio::test]
+    async fn test_sync_state_retains_creation_guard_at_older_tip(
+        #[case] create_during_sync: bool,
+    ) -> Result<()> {
+        let (env, mut proposer, _) = setup().await?;
+        proposer.config.proposal_interval_in_blocks = 1;
+        let provider = &env.anvil.provider;
+        let _: serde_json::Value =
+            provider.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+        let _: serde_json::Value = provider.raw_request("evm_setAutomine".into(), [true]).await?;
+        let old_tip = provider
+            .get_block_by_number(BlockNumberOrTag::Latest)
+            .await?
+            .context("missing pre-creation L1 head")?
+            .header
+            .number;
+        let block = U256::from(env.anvil.starting_l2_block_number + 1);
+        if !create_during_sync {
+            create_and_confirm(&proposer, block, M).await?;
+        }
+        let original_provider = proposer.l1_provider.clone();
+        let creator = proposer.clone();
+        let creation_task = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let task_slot = creation_task.clone();
+        let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(create_during_sync));
+        let redirected = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = redirected.clone();
+        let transport = original_provider.client().transport().clone();
+        let transport = tower::service_fn(move |packet: RequestPacket| -> TransportFut<'static> {
+            let mut packet = packet;
+            let mut old_tip_requested = false;
+            if let RequestPacket::Single(request) = &packet {
+                if request.method() == "eth_getBlockByNumber" {
+                    let params: serde_json::Value =
+                        serde_json::from_str(request.params().unwrap().get()).unwrap();
+                    if params[0] == "latest" {
+                        // Forward to a real earlier block, as a lagging RPC backend would.
+                        packet = RequestPacket::Single(
+                            alloy_json_rpc::Request::new(
+                                request.method().to_owned(),
+                                request.id().clone(),
+                                (BlockNumberOrTag::Number(old_tip), false),
+                            )
+                            .serialize()
+                            .unwrap(),
+                        );
+                        old_tip_requested = true;
+                        observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            let transport = transport.clone();
+            let creator = creator.clone();
+            let pending = pending.clone();
+            let task_slot = task_slot.clone();
+            Box::pin(async move {
+                if old_tip_requested && pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    let task_creator = creator.clone();
+                    *task_slot.lock().await = Some(tokio::spawn(async move {
+                        create_and_confirm(&task_creator, block, M).await
+                    }));
+                    // Confirm on-chain before returning the old tip. Guard registration
+                    // waits for sync to release its mutex, so do not await that task here.
+                    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                        while creator.l1_provider.get_block_number().await? <
+                            old_tip + NUM_CONFIRMATIONS
+                        {
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })
+                    .await
+                    .expect("Concurrent creation did not reach its confirmation height")
+                    .unwrap();
+                }
+                transport.oneshot(packet).await
+            })
+        });
+        proposer.l1_provider = fault_proof::L1Provider::new(RpcClient::new(transport, true));
+        proposer.sync_state().await?;
+        if let Some(task) = creation_task.lock().await.take() {
+            task.await??;
+        }
+        proposer.state_snapshot().await.assert_game_len(0);
+        assert!(redirected.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        assert!(!proposer.should_create_game().await?.0, "A lagging tip must retain the guard");
+        proposer.l1_provider = original_provider;
+        proposer.sync_state().await?;
+        proposer.state_snapshot().await.assert_game_len(1);
+        assert_eq!(proposer.should_create_game().await?, (true, block + U256::from(1), 0));
+        Ok(())
+    }
+
+    /// Every contract read in a sync must use the same exact L1 block hash.
+    #[tokio::test]
+    async fn test_sync_state_pins_l1_reads_by_hash() -> Result<()> {
+        let (env, mut proposer, init_bond) = setup().await?;
+        let _: serde_json::Value =
+            env.anvil.provider.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+        let _: serde_json::Value =
+            env.anvil.provider.raw_request("evm_setAutomine".into(), [true]).await?;
+        let block = env.anvil.starting_l2_block_number + 1;
+        let root = env.compute_output_root_at_block(block).await?;
+        env.create_game(root, block, M, init_bond).await?;
+        let hash = env
+            .anvil
+            .provider
+            .get_block_by_number(BlockNumberOrTag::Latest)
+            .await?
+            .context("missing L1 head")?
+            .header
+            .hash;
+        let expected = serde_json::json!({"blockHash": hash, "requireCanonical": true});
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        let transport = proposer.l1_provider.client().transport().clone();
+        let transport = tower::service_fn(move |packet: RequestPacket| -> TransportFut<'static> {
+            if let RequestPacket::Single(request) = &packet {
+                if request.method() == "eth_call" {
+                    let params: serde_json::Value =
+                        serde_json::from_str(request.params().unwrap().get()).unwrap();
+                    assert_eq!(params[1], expected, "Sync must pin contract reads by hash");
+                    observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Box::pin(transport.clone().oneshot(packet))
+        });
+        let provider = fault_proof::L1Provider::new(RpcClient::new(transport, true));
+        proposer.factory = std::sync::Arc::new(fault_proof::contract::DisputeGameFactory::new(
+            *proposer.factory.address(),
+            provider.clone(),
+        ));
+        proposer.anchor_state_registry =
+            std::sync::Arc::new(fault_proof::contract::AnchorStateRegistry::new(
+                *proposer.anchor_state_registry.address(),
+                provider.clone(),
+            ));
+        proposer.l1_provider = provider;
+        proposer.sync_state().await?;
+        proposer.state_snapshot().await.assert_game_len(1);
+        assert!(calls.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        Ok(())
+    }
+
     /// Verifies proposer state sync across multiple happy-path scenarios with only valid games.
     /// Exercises different branching structures, parent-child relationships, and per-game L2 block
     /// intervals.
@@ -116,8 +616,10 @@ mod proposer_sync {
     #[rstest]
     #[case::zero_games(0, &[], &[M], &[], None, 0)]
     #[case::noanch_single_game_large_interval(1, &[], &[M], &[10], Some(0), 10)] // Branch: M->0, Blocks: 0->10
+    #[case::noanch_three_games_same_branch(3,&[], &[M, 0, 1], &[], Some(2), 3)] // Branch: M->0->1->2, Blocks: 0->1->2->3
     #[case::noanch_three_games_two_branches_diff_intervals(3,&[], &[M, 0, M], &[1, 3, 2], Some(1), 4)] // Branches: M->0->1, M->2, Blocks: 0->1->4 and 0->2
     #[case::noanch_five_games_three_branches(5, &[], &[M, 0, 1, 0, 0], &[1, 1, 1, 4, 3], Some(3), 5)] // Branches: M->0->1->2, 0->3, 0->4, Blocks: 0->1->2->3, 1->5, 1->4
+    #[case::anch_single_game_default_interval(1, &[0], &[M], &[], Some(0), 1)]
     #[case::anch_two_games_genesis_parent_override(2, &[0], &[M, M], &[1, 2], Some(1), 2)] // M->0(anchor), M->1, game 1 overrides (genesis, higher block)
     #[case::anch_lower_parent_override(4, &[0, 1], &[M, 0, 1, 0], &[1, 1, 1, 3], Some(3), 4)] // M->0->1(anchor)->2, 0->3, game 3 overrides (lower parent, higher block)
     #[case::anch_no_override_lower_block(4, &[0, 1], &[M, 0, 1, 0], &[1, 1, 2, 2], Some(2), 4)] // M->0->1(anchor)->2, 0->3, no override (game 3 block < game 2)
@@ -314,10 +816,17 @@ mod proposer_sync {
     }
 
     #[rstest]
-    #[case::retry_after_rpc_failure(true)]
+    #[case::clean(false, false, false, false)]
+    #[case::retry_after_rpc_failure(true, false, false, false)]
+    #[case::tracked_before_first_sync(false, true, false, false)]
+    #[case::reverted_old_claim(false, true, true, false)]
+    #[case::removal_only_backup(false, true, true, true)]
     #[tokio::test]
     async fn test_sync_state_with_max_game_deadline_gap(
         #[case] retry_after_rpc_failure: bool,
+        #[case] tracked_before_first_sync: bool,
+        #[case] reverted_old_claim: bool,
+        #[case] removal_only_backup: bool,
     ) -> Result<()> {
         let (env, mut proposer, init_bond) = setup().await?;
 
@@ -362,6 +871,11 @@ mod proposer_sync {
             tracing::info!("Anchor game set to index {i}");
         }
 
+        if tracked_before_first_sync {
+            // A restored cache can contain an unpaid game beyond normal discovery's cutoff.
+            proposer.fetch_game(U256::ZERO, BlockId::latest()).await?;
+        }
+
         if retry_after_rpc_failure {
             // Fail on game 1, after discovery has already loaded the anchor (game 2).
             // Forward every other request to the existing L2 node.
@@ -399,12 +913,172 @@ mod proposer_sync {
         proposer.sync_state().await?;
 
         let snapshot = proposer.state_snapshot().await;
-        snapshot.assert_game_len(2);
+        snapshot.assert_game_len(if tracked_before_first_sync { 3 } else { 2 });
         let mut indices: Vec<_> = snapshot.games.iter().map(|game| game.0).collect();
         indices.sort();
-        assert_eq!(indices, vec![U256::from(1), U256::from(2)]);
+        let expected = if tracked_before_first_sync { vec![0, 1, 2] } else { vec![1, 2] };
+        assert_eq!(indices, expected.into_iter().map(U256::from).collect::<Vec<_>>());
         snapshot.assert_anchor_index(Some(2));
         snapshot.assert_canonical_head(Some(2), 3, starting_l2_block);
+
+        if reverted_old_claim {
+            let backup_dir = tempfile::tempdir()?;
+            let backup_path = backup_dir.path().join("proposer.json");
+            // Leave only the old bond payable so the backup-only service pass has no work.
+            for address in &game_addresses[1..] {
+                assert!(env.claim_bond(*address, PROPOSER_ADDRESS).await?.status());
+            }
+            let provider = &env.anvil.provider;
+            let mut expected_anchor = game_addresses[2];
+            let mut expected_anchor_l2 = U256::from(starting_l2_block + 3);
+            if removal_only_backup {
+                // A new game type's anchor stops fresh discovery above the old payable game.
+                env.setup_legacy_game_type(MOCK_PERMISSIONED_GAME_TYPE, U256::ZERO).await?;
+                env.set_respected_game_type(MOCK_PERMISSIONED_GAME_TYPE).await?;
+                expected_anchor_l2 += U256::ONE;
+                let root = env.compute_output_root_at_block(expected_anchor_l2.to::<u64>()).await?;
+                let create = DisputeGameFactory::createCall {
+                    _gameType: MOCK_PERMISSIONED_GAME_TYPE,
+                    _rootClaim: root,
+                    _extraData: (expected_anchor_l2, M).abi_encode_packed().into(),
+                };
+                env.send_factory_tx(create.abi_encode(), Some(U256::ZERO)).await?;
+                expected_anchor = env.last_game_info().await?.1;
+                assert!(env.resolve_game(expected_anchor).await?.status());
+                env.warp_time(DISPUTE_GAME_FINALITY_DELAY_SECONDS + 1).await?;
+                let update = op_succinct_bindings::anchor_state_registry::AnchorStateRegistry::setAnchorStateCall {
+                    _game: expected_anchor,
+                };
+                env.send_anchor_state_registry_tx(update.abi_encode(), None).await?;
+            }
+            let _: serde_json::Value =
+                provider.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+            let _: serde_json::Value =
+                provider.raw_request("evm_setAutomine".into(), [true]).await?;
+            let credit_before = env.get_credit(game_addresses[0], PROPOSER_ADDRESS).await?;
+            assert!(credit_before > U256::ZERO);
+            let before_claim: String = provider.raw_request("evm_snapshot".into(), ()).await?;
+            assert!(env.claim_bond(game_addresses[0], PROPOSER_ADDRESS).await?.status());
+            proposer.sync_state().await?;
+            assert!(proposer.get_game(U256::ZERO).await.is_none(), "Paid old game must be evicted");
+
+            let mut backup_proposer =
+                env.new_proposer_with_options(Some(backup_path.clone()), 0).await?;
+            backup_proposer.config.fetch_interval = 1;
+            backup_proposer.config.proposal_interval_in_blocks = 10_000;
+            backup_proposer.fetch_game(U256::ZERO, BlockId::latest()).await?;
+            let backup_service = tokio::spawn(std::sync::Arc::new(backup_proposer).run());
+            let saved = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    // Inspect the service-written file before restart invokes production
+                    // validation.
+                    if let Ok(bytes) = std::fs::read(&backup_path) {
+                        let backup: fault_proof::backup::ProposerBackup =
+                            serde_json::from_slice(&bytes)
+                                .expect("Service backup must be valid JSON");
+                        assert!(!backup.games.iter().any(|game| game.index == U256::ZERO));
+                        assert!(backup.removed_games.contains_key(&U256::ZERO));
+                        if removal_only_backup {
+                            assert!(backup.games.is_empty(), "Only recovery records may remain");
+                            assert!(backup.cursor.is_some_and(|cursor| cursor > U256::ZERO));
+                            assert!(backup.anchor_game_index.is_none());
+                        }
+                        break backup.removed_games[&U256::ZERO];
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            backup_service.abort();
+            let old_removal = saved.context("Service did not save the post-claim backup")?;
+
+            assert!(provider.raw_request::<_, bool>("evm_revert".into(), [before_claim]).await?);
+            let _: serde_json::Value =
+                provider.raw_request("anvil_dropAllTransactions".into(), ()).await?;
+            let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+            assert_eq!(env.get_credit(game_addresses[0], PROPOSER_ADDRESS).await?, credit_before);
+            proposer.sync_state().await?;
+            let restored = proposer.get_game(U256::ZERO).await.context(
+                "Reorg restored the old bond but sync lost its game beyond the discovery cutoff",
+            )?;
+            assert!(restored.should_attempt_to_close_game);
+            if removal_only_backup {
+                let fresh = env.init_proposer().await?;
+                fresh.sync_state().await?;
+                assert!(
+                    fresh.get_game(U256::ZERO).await.is_none(),
+                    "Fresh discovery must not recover the old bond without its removal record"
+                );
+            }
+
+            // Restart from the pre-reorg backup, where game 0 is already absent.
+            let mut restarted = env.new_proposer_with_options(Some(backup_path.clone()), 0).await?;
+            restarted.config.fetch_interval = 1;
+            restarted.config.proposal_interval_in_blocks = 10_000;
+            let tracked = [crate::common::monitor::TrackedGame {
+                index: U256::ZERO,
+                address: game_addresses[0],
+                l2_block_number: U256::from(starting_l2_block + 1),
+                parent_index: M,
+            }];
+            let checks = env.capture_bond_claims(&tracked, PROPOSER_ADDRESS).await?;
+            let _: serde_json::Value =
+                provider.raw_request("evm_setIntervalMining".into(), [1u64]).await?;
+            let restarted = std::sync::Arc::new(restarted);
+            let handle = tokio::spawn(restarted.clone().run());
+            let result = async {
+                env.wait_for_bond_claims(&tracked, PROPOSER_ADDRESS, 60).await?;
+                if removal_only_backup {
+                    // This recovered game is now the old-type cache's head and stays retained.
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    loop {
+                        let backup = fault_proof::backup::ProposerBackup::load(&backup_path)
+                            .expect("Saved backup must remain readable");
+                        if !backup.games.iter().any(|game| game.index == U256::ZERO) &&
+                            backup
+                                .removed_games
+                                .get(&U256::ZERO)
+                                .is_some_and(|block| block.number > old_removal.number)
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .context("Service did not back up the new claim's removal")?;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            handle.abort();
+            result?;
+            env.verify_bond_claims(&checks, expected_anchor, expected_anchor_l2).await?;
+            if removal_only_backup {
+                return Ok(());
+            }
+
+            // Once the removal block is finalized, the next service backup must release it.
+            let _: serde_json::Value = provider.raw_request("anvil_mine".into(), ["0x80"]).await?;
+            let mut cleanup = env.new_proposer_with_options(Some(backup_path.clone()), 0).await?;
+            cleanup.config.fetch_interval = 1;
+            cleanup.config.proposal_interval_in_blocks = 10_000;
+            let cleanup_service = tokio::spawn(std::sync::Arc::new(cleanup).run());
+            let cleaned = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let backup = fault_proof::backup::ProposerBackup::load(&backup_path)
+                        .expect("Saved backup must remain readable");
+                    if !backup.removed_games.contains_key(&U256::ZERO) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            cleanup_service.abort();
+            cleaned.context("Finalized removal records were not released")?;
+        }
 
         Ok(())
     }
@@ -543,6 +1217,115 @@ mod proposer_sync {
         assert!(
             matches!(valid_fetch_result, GameFetchResult::AlreadyExists),
             "Valid game at index 1 should be cached"
+        );
+
+        Ok(())
+    }
+
+    /// Verifies that games are correctly evicted from cache after bond claims are processed.
+    ///
+    /// This test covers the eviction logic for games with status DEFENDER_WINS that are:
+    /// - Finalized (past DISPUTE_GAME_FINALITY_DELAY_SECONDS)
+    /// - Have zero credit (bonds successfully claimed)
+    /// - Are NOT protected (anchor game or canonical head)
+    ///
+    /// Protection rules tested:
+    /// - Anchor games are always retained after bond claims
+    /// - Canonical head games are always retained after bond claims
+    /// - Games that are both anchor and canonical head are retained
+    /// - Non-protected games with zero credit are evicted
+    ///
+    /// This test uses a simple 5-game linear chain (M → 0 → 1 → 2 → 3 → 4) and exercises the
+    /// eviction behavior after all games have been resolved as DEFENDER_WINS and all bonds have
+    /// been claimed. In this configuration, game 4 becomes both the canonical head and the
+    /// on-chain anchor game, so it is the only game retained after eviction.
+    #[tokio::test]
+    async fn test_bond_claim_cache_eviction() -> Result<()> {
+        let expected_retained: Vec<usize> = vec![4];
+        let expected_evicted: Vec<usize> = vec![0, 1, 2, 3];
+
+        let (env, proposer, init_bond) = setup().await?;
+
+        let starting_l2_block = env.anvil.starting_l2_block_number;
+
+        // Step 1: Create 5 games in linear chain M → 0 → 1 → 2 → 3 → 4
+        let mut game_addresses = Vec::new();
+        let parent_ids = [M, 0, 1, 2, 3];
+
+        for (i, parent_id) in parent_ids.iter().enumerate() {
+            let block = starting_l2_block + (i as u64) + 1;
+            let root_claim = env.compute_output_root_at_block(block).await?;
+            env.create_game(root_claim, block, *parent_id, init_bond).await?;
+            let (_, address) = env.last_game_info().await?;
+            game_addresses.push(address);
+            tracing::info!("✓ Created game {i} at {address}");
+        }
+
+        // Step 2: Initial sync - all 5 games should be cached
+        proposer.sync_state().await?;
+        let initial_snapshot = proposer.state_snapshot().await;
+        initial_snapshot.assert_game_len(5);
+        tracing::info!("✓ All 5 games synced to cache");
+
+        // Step 3: Resolve all games as DEFENDER_WINS
+        env.warp_time(MAX_CHALLENGE_DURATION + 1).await?;
+        for (i, address) in game_addresses.iter().enumerate() {
+            env.resolve_game(*address).await?;
+            tracing::info!("✓ Resolved game {i} as DEFENDER_WINS");
+        }
+
+        // Step 4: Sync after finalization - games should still be retained (have credit)
+        proposer.sync_state().await?;
+        let pre_claim_snapshot = proposer.state_snapshot().await;
+        pre_claim_snapshot.assert_game_len(5);
+        tracing::info!("✓ All 5 games still cached after finalization (bonds not yet claimed)");
+
+        // Step 5: Claim bonds for all games (set credit to zero)
+        env.warp_time(DISPUTE_GAME_FINALITY_DELAY_SECONDS + 1).await?;
+        for (i, address) in game_addresses.iter().enumerate() {
+            env.claim_bond(*address, PROPOSER_ADDRESS).await?;
+            tracing::info!("✓ Claimed bond for game {i}");
+        }
+
+        // Step 6: Sync after claims - eviction should now occur
+        proposer.sync_state().await?;
+
+        // Step 7: Verify eviction results
+        let final_snapshot = proposer.state_snapshot().await;
+
+        let game_indices: std::collections::HashSet<U256> =
+            final_snapshot.games.iter().map(|(idx, _)| *idx).collect();
+
+        // Verify retained games are present
+        for idx in &expected_retained {
+            assert!(
+                game_indices.contains(&U256::from(*idx)),
+                "Game {} should be retained (anchor or canonical head)",
+                idx
+            );
+        }
+
+        // Verify evicted games are absent
+        for idx in &expected_evicted {
+            assert!(
+                !game_indices.contains(&U256::from(*idx)),
+                "Game {} should be evicted (not anchor, not canonical head, zero credit)",
+                idx
+            );
+        }
+
+        // Verify total count matches expected
+        assert_eq!(
+            final_snapshot.games.len(),
+            expected_retained.len(),
+            "Cache should contain exactly {} games after eviction",
+            expected_retained.len()
+        );
+
+        tracing::info!(
+            "✓ Eviction complete: {} games retained, {} games evicted",
+            expected_retained.len(),
+            expected_evicted.len()
         );
 
         Ok(())
@@ -854,6 +1637,14 @@ mod proposer_sync {
 
     /// Tests CHALLENGER_WINS cascade removal at various tree positions.
     #[rstest]
+    #[case::at_root(
+        &[M, 0, 1],  // parent_ids: M -> 0 -> 1 -> 2
+        &[0],  // games_to_challenge: challenge game 0
+        None,  // anchor_id: no anchor
+        0,  // expected_retained_count (all removed - root is CHALLENGER_WINS)
+        None,
+        0
+    )]
     #[case::multiple_challenger_wins(
         &[M, 0, 1],  // M -> 0 -> 1 -> 2
         &[0, 1],  // challenge games 0 and 1
@@ -1633,8 +2424,13 @@ mod proposer_sync {
     ///
     /// Without the address-based invalidation, the guard would stay set and permanently
     /// block creation after the branch switch.
+    #[rstest]
+    #[case::confirmed_creation(false)]
+    #[case::pending_creation(true)]
     #[tokio::test]
-    async fn test_challenger_wins_clears_creation_guard() -> Result<()> {
+    async fn test_challenger_wins_clears_creation_guard(
+        #[case] pending_creation: bool,
+    ) -> Result<()> {
         let (env, proposer, init_bond) = setup().await?;
         let starting_l2_block = env.anvil.starting_l2_block_number;
 
@@ -1676,7 +2472,47 @@ mod proposer_sync {
 
         // Now resolve game 1 as CHALLENGER_WINS (challenged + prove deadline expired).
         env.warp_time(MAX_PROVE_DURATION + 1).await?;
-        env.resolve_game(game_1_address).await?;
+        if pending_creation {
+            // Keep the descendant's receipt pending while sync removes its losing ancestor.
+            let provider = &env.anvil.provider;
+            let _: serde_json::Value =
+                provider.raw_request("evm_setIntervalMining".into(), [0u64]).await?;
+            let _: serde_json::Value =
+                provider.raw_request("evm_setAutomine".into(), [true]).await?;
+            let creation =
+                proposer.handle_game_creation(U256::from(next_block + proposal_interval), 1);
+            tokio::pin!(creation);
+            let prune = async {
+                tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                    while proposer.factory.gameCount().call().await? < U256::from(3) {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await
+                .context("Descendant creation was not mined")??;
+                env.resolve_game(game_1_address).await?;
+                proposer.sync_state().await?;
+                let snapshot = proposer.state_snapshot().await;
+                assert_eq!(snapshot.canonical_head_index, Some(U256::ZERO));
+                assert_eq!(snapshot.games, vec![(U256::ZERO, game_0_address)]);
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::select! {
+                biased;
+                result = &mut creation => panic!("Creation completed before subtree removal: {result:?}"),
+                result = prune => result?,
+            }
+            // Creation and resolution each mined one block; finish the remaining confirmations.
+            for _ in 2..NUM_CONFIRMATIONS {
+                let _: serde_json::Value = provider.raw_request("evm_mine".into(), ()).await?;
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(60), creation)
+                .await
+                .context("Descendant receipt did not finish after confirmation mining")??;
+        } else {
+            env.resolve_game(game_1_address).await?;
+        }
 
         // Step 5: Sync — CHALLENGER_WINS triggers RemoveSubtree.
         // The guard should be cleared because game 1's address matches.
@@ -1693,8 +2529,15 @@ mod proposer_sync {
         // by the subtree removal, so should_create_game uses game 0 as head and computes
         // a fresh next_l2_block. Without the address-based clear, the guard would still
         // be set at next_block and would block this.
-        let (unblocked, _, _) = proposer.should_create_game().await?;
+        let (unblocked, next_block, parent) = proposer.should_create_game().await?;
         assert!(unblocked, "Creation should be unblocked after CHALLENGER_WINS clears the guard");
+        if pending_creation {
+            assert_eq!(parent, 0, "Recovery must extend the last valid parent");
+            create_and_confirm(&proposer, next_block, parent).await?;
+            let (_, recovery_address) = env.last_game_info().await?;
+            let recovery = env.fault_dispute_game(recovery_address).await?;
+            assert_eq!(recovery.claimData().call().await?.parentIndex, 0);
+        }
 
         Ok(())
     }
@@ -1713,9 +2556,7 @@ mod challenger_sync {
     use alloy_sol_types::{SolCall, SolValue};
     use anyhow::{Context, Result};
     use fault_proof::{
-        challenger::{
-            Game, GameValidation, InvalidReason, OPSuccinctChallenger, UnavailableReason,
-        },
+        challenger::{Game, GameValidation, InvalidReason, OPSuccinctChallenger},
         contract::{GameStatus, ProposalStatus, BOND_DISTRIBUTION_MODE_UNDECIDED},
     };
     use op_succinct_bindings::dispute_game_factory::DisputeGameFactory;
@@ -1783,8 +2624,15 @@ mod challenger_sync {
             let game = cached_game(&challenger, i).await?;
             assert_eq!(game.index, U256::from(i));
             assert_eq!(game.validation, GameValidation::Valid);
+            assert!(!game.should_attempt_to_challenge);
         }
 
+        challenger.sync_state().await?;
+        assert_eq!(
+            challenger.cached_game_count().await,
+            num_games as usize,
+            "Resync duplicated games"
+        );
         Ok(())
     }
 
@@ -1897,49 +2745,16 @@ mod challenger_sync {
 
     // ==================== Challenge Marking Tests ====================
 
-    /// Verifies `should_attempt_to_challenge` flag across different game states.
-    ///
-    /// Case guide:
-    /// - "invalid_root": Game with invalid output root → should challenge
-    /// - "valid_root": Game with valid output root → should NOT challenge
-    /// - "already_challenged": Invalid game already challenged → should NOT challenge
-    #[rstest]
-    #[case::valid_root_should_not_challenge(false, false, false)]
-    #[case::already_challenged_should_not_challenge(true, true, false)]
     #[tokio::test]
-    async fn test_challenge_marking_single_game(
-        #[case] is_invalid: bool,
-        #[case] already_challenged: bool,
-        #[case] expected_should_challenge: bool,
-    ) -> Result<()> {
+    async fn test_already_challenged_game_is_not_challenged_again() -> Result<()> {
         let (env, challenger, init_bond) = setup().await?;
-
-        let starting_l2_block = env.anvil.starting_l2_block_number;
-        let block = starting_l2_block + 1;
-
-        let root = if is_invalid {
-            random_invalid_root()
-        } else {
-            env.compute_output_root_at_block(block).await?
-        };
-        env.create_game(root, block, M, init_bond).await?;
+        let block = env.anvil.starting_l2_block_number + 1;
+        env.create_game(random_invalid_root(), block, M, init_bond).await?;
         let (_, game_address) = env.last_game_info().await?;
-
-        if already_challenged {
-            env.challenge_game(game_address).await?;
-        }
+        env.challenge_game(game_address).await?;
 
         challenger.sync_state().await?;
-
-        let game = cached_game(&challenger, 0).await?;
-        if !already_challenged {
-            assert_eq!(matches!(game.validation, GameValidation::Invalid(_)), is_invalid);
-        }
-        assert_eq!(
-            game.should_attempt_to_challenge, expected_should_challenge,
-            "should_attempt_to_challenge mismatch for is_invalid={is_invalid}, already_challenged={already_challenged}"
-        );
-
+        assert!(!cached_game(&challenger, 0).await?.should_attempt_to_challenge);
         Ok(())
     }
 
@@ -2079,7 +2894,39 @@ mod challenger_sync {
     }
 
     #[tokio::test]
-    async fn test_no_challenge_after_deadline() -> Result<()> {
+    async fn test_resolved_unchallenged_game_records_expiry() -> Result<()> {
+        use fault_proof::prometheus::EXPIRED_INVALID_GAMES;
+
+        let (env, challenger, init_bond) = setup().await?;
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        metrics::counter!(EXPIRED_INVALID_GAMES).absolute(0);
+        let block = env.anvil.starting_l2_block_number + 1;
+        env.create_game(random_invalid_root(), block, M, init_bond).await?;
+        let (_, address) = env.last_game_info().await?;
+        challenger.sync_state().await?;
+        assert!(matches!(
+            cached_game(&challenger, 0).await?.validation,
+            GameValidation::Invalid(InvalidReason::OutputRootMismatch)
+        ));
+
+        env.warp_time(MAX_CHALLENGE_DURATION + 1).await?;
+        assert!(env.resolve_game(address).await?.status());
+        let game = fault_proof::contract::OPSuccinctFaultDisputeGame::new(
+            address,
+            env.anvil.provider.clone(),
+        );
+        assert_eq!(game.status().call().await?, GameStatus::DEFENDER_WINS);
+        for _ in 0..2 {
+            challenger.sync_state().await?;
+            assert!(challenger.get_game(U256::ZERO).await.is_none());
+            assert!(recorder.handle().render().contains(&format!("{EXPIRED_INVALID_GAMES} 1\n")));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_expired_unchallenged_game_is_evicted() -> Result<()> {
         use crate::common::constants::MAX_CHALLENGE_DURATION;
 
         let (env, challenger, init_bond) = setup().await?;
@@ -2087,18 +2934,88 @@ mod challenger_sync {
         let starting_l2_block = env.anvil.starting_l2_block_number;
         let block = starting_l2_block + 1;
         env.create_game(random_invalid_root(), block, M, init_bond).await?;
+        challenger.sync_state().await?;
+        assert!(challenger.get_game(U256::ZERO).await.is_some());
 
         env.warp_time(MAX_CHALLENGE_DURATION + 1).await?;
-
         challenger.sync_state().await?;
 
-        let game = cached_game(&challenger, 0).await?;
-        assert_eq!(
-            game.validation,
-            GameValidation::Unavailable(UnavailableReason::ValidationPending)
+        assert!(
+            challenger.get_game(U256::ZERO).await.is_none(),
+            "Expired unchallenged game should be evicted"
         );
-        assert!(!game.should_attempt_to_challenge, "Should not challenge after deadline");
 
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::tracked_before_expiry(false)]
+    #[case::discovered_after_expiry(true)]
+    #[tokio::test]
+    async fn test_creator_game_claims_refund_after_external_close(
+        #[case] discovered_after_expiry: bool,
+    ) -> Result<()> {
+        use crate::common::constants::PROPOSER_ADDRESS;
+        use alloy_provider::Provider;
+        use op_succinct_bindings::anchor_state_registry::AnchorStateRegistry;
+
+        let env = TestEnvironment::setup().await?;
+        let init_bond = env.factory()?.initBonds(TEST_GAME_TYPE).call().await?;
+        assert!(init_bond > U256::ZERO);
+        let block = env.anvil.starting_l2_block_number;
+        env.create_game(random_invalid_root(), block + 1, M, init_bond).await?;
+        let (_, parent) = env.last_game_info().await?;
+        env.create_game(random_invalid_root(), block + 2, 0, init_bond).await?;
+        let (_, child) = env.last_game_info().await?;
+        // Use the creator's key for the challenger so its creation bond is recoverable.
+        let challenger = crate::common::new_challenger(
+            &env.rpc_config,
+            env.private_keys.proposer,
+            &env.deployed.anchor_state_registry,
+            &env.deployed.factory,
+            env.game_type,
+            None,
+        )
+        .await?;
+        challenger.try_init().await?;
+        if !discovered_after_expiry {
+            challenger.sync_state().await?;
+            assert!(challenger.get_game(U256::from(1)).await.is_some());
+        }
+
+        env.challenge_game(parent).await?;
+        env.warp_time(MAX_PROVE_DURATION + 1).await?;
+        assert!(env.resolve_game(parent).await?.status());
+        for _ in 0..2 {
+            challenger.sync_state().await?;
+            let game = cached_game(&challenger, 1).await?;
+            assert!(!game.should_attempt_to_challenge);
+            assert!(!game.should_attempt_to_resolve);
+            assert!(!game.should_attempt_to_close_game);
+            assert!(!game.should_attempt_to_claim_bond);
+        }
+
+        // Resolution and closure happen outside the challenger; only claiming is automatic.
+        assert!(env.resolve_game(child).await?.status());
+        let blacklist = AnchorStateRegistry::blacklistDisputeGameCall { _disputeGame: child };
+        env.send_anchor_state_registry_tx(blacklist.abi_encode(), None).await?;
+        env.warp_time(DISPUTE_GAME_FINALITY_DELAY_SECONDS + 1).await?;
+        assert!(env.close_game(child).await?.status());
+        assert_eq!(env.get_bond_distribution_mode(child).await?, 2); // REFUND
+        let binding = env.fault_dispute_game(child).await?;
+        assert_eq!(binding.credit(PROPOSER_ADDRESS).call().await?, init_bond);
+
+        challenger.sync_state().await?;
+        let game = cached_game(&challenger, 1).await?;
+        assert_eq!(game.status, GameStatus::CHALLENGER_WINS);
+        assert!(game.should_attempt_to_claim_bond);
+        assert!(!game.should_attempt_to_resolve);
+        assert!(!game.should_attempt_to_close_game);
+        challenger.handle_bond_claiming().await?;
+        assert_eq!(binding.credit(PROPOSER_ADDRESS).call().await?, U256::ZERO);
+        assert_eq!(env.anvil.provider.get_balance(child).await?, U256::ZERO);
+        challenger.sync_state().await?;
+        assert!(challenger.get_game(U256::from(1)).await.is_none());
         Ok(())
     }
 
@@ -2288,9 +3205,11 @@ mod challenger_sync {
         Ok(())
     }
 
+    // ==================== Game Eviction Tests ====================
+
     /// Verifies correct eviction when multiple games have different final states.
     ///
-    /// Topology: M -> 0 (DEFENDER_WINS), M -> 1 (CHALLENGER_WINS, claimed), M -> 2 (IN_PROGRESS)
+    /// Games 0 and 1 are resolved, game 2 expires unchallenged, and game 3 stays challengeable.
     #[tokio::test]
     async fn test_multi_branch_eviction() -> Result<()> {
         let (env, challenger, init_bond) = setup().await?;
@@ -2306,7 +3225,7 @@ mod challenger_sync {
         env.create_game(random_invalid_root(), starting_l2_block + 2, M, init_bond).await?;
         let (_, addr1) = env.last_game_info().await?;
 
-        // Game 2: valid, stays IN_PROGRESS
+        // Game 2: valid, expires unchallenged without resolving
         let root2 = env.compute_output_root_at_block(starting_l2_block + 3).await?;
         env.create_game(root2, starting_l2_block + 3, M, init_bond).await?;
 
@@ -2327,6 +3246,10 @@ mod challenger_sync {
         env.warp_time(DISPUTE_GAME_FINALITY_DELAY_SECONDS + 1).await?;
         env.claim_bond(addr1, CHALLENGER_ADDRESS).await?;
 
+        // Game 3: valid and still within the challenge window.
+        let root3 = env.compute_output_root_at_block(starting_l2_block + 4).await?;
+        env.create_game(root3, starting_l2_block + 4, M, init_bond).await?;
+
         // Sync and verify eviction
         challenger.sync_state().await?;
 
@@ -2339,8 +3262,12 @@ mod challenger_sync {
             "CHALLENGER_WINS with claimed bond should be evicted"
         );
         assert!(
-            challenger.get_game(U256::from(2)).await.is_some(),
-            "IN_PROGRESS game should be retained"
+            challenger.get_game(U256::from(2)).await.is_none(),
+            "Expired unchallenged game should be evicted"
+        );
+        assert!(
+            challenger.get_game(U256::from(3)).await.is_some(),
+            "Challengeable game should remain cached"
         );
 
         Ok(())
