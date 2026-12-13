@@ -77,12 +77,26 @@ When a tag is pushed:
 
 **Validity Mode (OP Succinct)**:
 - `ghcr.io/succinctlabs/op-succinct/op-succinct:vX.Y.Z`
+- `ghcr.io/succinctlabs/op-succinct/op-succinct-altda:vX.Y.Z`
 - `ghcr.io/succinctlabs/op-succinct/op-succinct-eigenda:vX.Y.Z`
+- `ghcr.io/succinctlabs/op-succinct/op-succinct-agglayer:vX.Y.Z`
+- `ghcr.io/succinctlabs/op-succinct/op-succinct-agglayer-altda:vX.Y.Z`
 
 **Fault Proof Mode (OP Succinct Lite)**:
 - `ghcr.io/succinctlabs/op-succinct/lite-proposer:vX.Y.Z`
 - `ghcr.io/succinctlabs/op-succinct/lite-proposer-eigenda:vX.Y.Z`
 - `ghcr.io/succinctlabs/op-succinct/lite-challenger:vX.Y.Z`
+
+### Image digests
+
+The [Release image digests](.github/workflows/release-image-digests.yml) workflow
+attaches `image-digests.json` once the release is public and both Docker tag builds succeed.
+It checks all eight images against the tagged commit. Both v4 Agglayer images also require ARM64.
+To pin an image, use the file's `repository` and `digest` as `repository@sha256:...`.
+
+If a Docker job fails, rerun it on the original tag push. To retry only the attachment,
+run `gh workflow run release-image-digests.yml --ref main -f tag=vX.Y.Z`.
+The workflow keeps a matching attachment and fails if the digests differ.
 
 ## Release Candidates
 

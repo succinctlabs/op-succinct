@@ -1,0 +1,65 @@
+name: Release image digests
+
+on:
+  release:
+    types: [published]
+  workflow_run:
+    workflows: [Build OP Succinct Docker Images, Build OP Succinct Lite Docker Images]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published v3 or v4 release tag
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/release-image-digests.yml
+      - .github/scripts/*image_digests.py
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: python3 -m unittest discover -s .github/scripts -p test_image_digests.py
+
+  publish:
+    if: >-
+      github.repository == 'succinctlabs/op-succinct' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'release' &&
+        (startsWith(github.event.release.tag_name, 'v3.') ||
+         startsWith(github.event.release.tag_name, 'v4.'))) ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.conclusion == 'success' &&
+        (startsWith(github.event.workflow_run.head_branch, 'v3.') ||
+         startsWith(github.event.workflow_run.head_branch, 'v4.'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: release-image-digests-${{ github.event.workflow_run.head_branch || github.event.release.tag_name || inputs.tag }}
+      cancel-in-progress: false
+    steps:
+      # On workflow_run, checkout uses the default branch. Never execute the triggering run's code.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify the tag builds and attach image-digests.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.workflow_run.head_branch || github.event.release.tag_name || inputs.tag }}
+        run: python3 .github/scripts/image_digests.py

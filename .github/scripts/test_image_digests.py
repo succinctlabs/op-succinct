@@ -1,0 +1,157 @@
+import unittest
+from io import BytesIO
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+import image_digests as digests
+
+TAG = "v4.11.0"
+SHA = "a" * 40
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.release = {"id": 12, "draft": False, "assets": []}
+        self.runs = [
+            {
+                "path": f".github/workflows/{name}.yml",
+                "head_branch": TAG,
+                "head_sha": SHA,
+                "event": "push",
+                "conclusion": "success",
+            }
+            for name in ("docker-build", "docker-build-lite")
+        ]
+        for name in ("github", "build_manifest", "upload"):
+            mocked = patch.object(digests, name)
+            self.addCleanup(mocked.stop)
+            setattr(self, name, mocked.start())
+        self.github.side_effect = self.read_api
+        self.build_manifest.return_value = b"manifest"
+
+    def read_api(self, path):
+        if path == f"releases/tags/{TAG}":
+            return self.release
+        if path.startswith("commits/refs/tags/"):
+            return {"sha": SHA}
+        if path.startswith("actions/runs?"):
+            return {"workflow_runs": self.runs}
+        self.fail(path)
+
+    def test_release_before_last_build(self):
+        self.runs[0]["conclusion"] = None
+        digests.publish(TAG)
+        self.build_manifest.assert_not_called()
+        self.runs[0]["conclusion"] = "success"
+        digests.publish(TAG)
+        self.upload.assert_called_once_with(12, b"manifest")
+
+    def test_release_after_last_build(self):
+        self.release["draft"] = True
+        digests.publish(TAG)
+        self.build_manifest.assert_not_called()
+        self.release["draft"] = False
+        digests.publish(TAG)
+        self.upload.assert_called_once_with(12, b"manifest")
+
+    def test_only_a_missing_release_can_defer_on_http_error(self):
+        self.github.side_effect = HTTPError("", 404, "not found", {}, None)
+        digests.publish(TAG)
+        self.github.side_effect = HTTPError("", 403, "denied", {}, None)
+        with self.assertRaises(HTTPError):
+            digests.publish(TAG)
+        self.upload.assert_not_called()
+
+    def test_manual_run_reports_missing_prerequisites(self):
+        self.runs.pop()
+        with self.assertRaisesRegex(ValueError, "docker-build-lite"):
+            digests.publish(TAG, manual=True)
+        self.upload.assert_not_called()
+
+    def test_tag_moved_during_verification(self):
+        self.github.side_effect = [
+            self.release,
+            {"sha": SHA},
+            {"workflow_runs": self.runs},
+            {"sha": "b" * 40},
+        ]
+        with self.assertRaisesRegex(ValueError, "moved"):
+            digests.publish(TAG)
+        self.upload.assert_not_called()
+
+    def test_wrong_runs_do_not_count(self):
+        for field, value in (
+            ("head_branch", "main"),
+            ("head_sha", "b" * 40),
+            ("event", "pull_request"),
+            ("conclusion", "failure"),
+        ):
+            with self.subTest(field=field), patch.dict(self.runs[1], {field: value}):
+                digests.publish(TAG)
+        self.build_manifest.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_existing_asset_is_never_overwritten(self):
+        asset = {"name": "image-digests.json", "digest": digests.sha256(b"manifest")}
+        self.release["assets"] = [asset]
+        digests.publish(TAG)
+        asset["digest"] = digests.sha256(b"different")
+        with self.assertRaises(ValueError):
+            digests.publish(TAG)
+        self.upload.assert_not_called()
+
+
+class UploadTests(unittest.TestCase):
+    @patch.dict("os.environ", GH_TOKEN="test-token")
+    @patch("image_digests.urlopen")
+    def test_fails_on_wrong_uploaded_digest(self, urlopen):
+        urlopen.return_value = BytesIO(b'{"digest":"sha256:wrong"}')
+        with self.assertRaisesRegex(ValueError, "digest"):
+            digests.upload(12, b"manifest")
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.data, b"manifest")
+        self.assertEqual(
+            request.full_url,
+            "https://uploads.github.com/repos/succinctlabs/op-succinct/releases/12/assets?name=image-digests.json",
+        )
+
+
+class ImageTests(unittest.TestCase):
+    def test_platforms_and_labels(self):
+        name = "op-succinct-agglayer"
+        config = {
+            "architecture": "amd64",
+            "os": "linux",
+            "config": {
+                "Labels": {
+                    "org.opencontainers.image.version": TAG,
+                    "org.opencontainers.image.revision": SHA,
+                }
+            },
+        }
+        index = {
+            "manifests": [
+                {"platform": {"os": "linux", "architecture": "amd64"}, "digest": "manifest"}
+            ]
+        }
+        objects = {"manifest": {"config": {"digest": "config"}}, "config": config}
+
+        def get(kind, ref):
+            if ref.startswith("v"):
+                return index, "index"
+            return objects[ref], ref
+
+        with self.assertRaisesRegex(ValueError, "platform"):
+            digests.inspect_image(name, TAG, SHA, get)
+        with self.assertRaisesRegex(ValueError, "label"):
+            digests.inspect_image("lite-proposer", TAG, "b" * 40, get)
+        config["config"]["Labels"]["org.opencontainers.image.version"] = "v3.16.0"
+        image = digests.inspect_image(name, "v3.16.0", SHA, get)
+        self.assertEqual(len(image["platforms"]), 1)
+
+    def test_digest_and_provenance_must_match(self):
+        with self.assertRaisesRegex(ValueError, "digest"):
+            digests.check_digest(b"data", digests.sha256(b"other"))
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            digests.arm64_provenance([], "sha256:abc", SHA, None)
