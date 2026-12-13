@@ -87,8 +87,8 @@ async fn fetch_altda_commitment(
                 commitment_data.len()
             );
 
-            let commitment_hash: [u8; 32] =
-                commitment_data.try_into().expect("length already validated as 32");
+            let mut commitment_hash = [0_u8; 32];
+            commitment_hash.copy_from_slice(commitment_data);
 
             fetch_keccak256_commitment(
                 commitment_hash,
