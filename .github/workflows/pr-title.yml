@@ -1,10 +1,12 @@
 name: PR Title
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
+      - reopened
+      - synchronize
 
 permissions:
   pull-requests: read
@@ -16,11 +18,7 @@ concurrency:
 jobs:
   main:
     name: Title
-    runs-on:
-      - runs-on
-      - runner=1cpu-linux-x64
-      - run-id=${{ github.run_id }} 
-      - spot=false
+    runs-on: ubuntu-latest
     steps:
       - uses: amannn/action-semantic-pull-request@v5
         env:
