@@ -206,6 +206,28 @@ contract OPSuccinctL2OutputOracleDeleteOutputsTest is Test, Utils {
     }
 }
 
+contract OPSuccinctL2OutputOracleInitializationTest is Test, Utils {
+    event OpSuccinctConfigUpdated(
+        bytes32 indexed configName, bytes32 aggregationVkey, bytes32 rangeVkeyCommitment, bytes32 rollupConfigHash
+    );
+
+    function testInitialize_EmitsGenesisConfigUpdated() public {
+        address verifier = address(new SP1MockVerifier());
+        OPSuccinctL2OutputOracle.InitParams memory initParams =
+            createStandardInitParams(verifier, address(0x1111), address(0x2222), address(this));
+
+        vm.expectEmit(true, false, false, true);
+        emit OpSuccinctConfigUpdated(
+            keccak256("opsuccinct_genesis"),
+            initParams.aggregationVkey,
+            initParams.rangeVkeyCommitment,
+            initParams.rollupConfigHash
+        );
+
+        deployL2OutputOracle(initParams);
+    }
+}
+
 contract OPSuccinctConfigManagementTest is Test, Utils {
     OPSuccinctL2OutputOracle l2oo;
 

@@ -49,8 +49,11 @@ contract UpgradeTest is Test, Utils {
     /// NOTE: On the next upgrade, this test should additionally check that the non-genesis
     ///       opSuccinctConfigs are preserved.
     function testUpgradeExistingContract() public {
-        // Fork Sepolia to test with real deployed contract
-        vm.createSelectFork(vm.envString("L1_RPC"), 8621548);
+        // Fork Sepolia when an RPC is configured. Fork-based tests cannot run in
+        // external pull requests where repository secrets are unavailable.
+        string memory l1Rpc = vm.envOr("L1_RPC", string(""));
+        vm.skip(bytes(l1Rpc).length == 0);
+        vm.createSelectFork(l1Rpc, 8621548);
 
         // This contract was deployed with release tag v2.3.0.
         // https://github.com/succinctlabs/op-succinct/tree/v2.3.0
