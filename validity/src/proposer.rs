@@ -531,11 +531,8 @@ where
 
             // Gas-based splitting already fetched every block. Reuse those results instead
             // of issuing a second set of block and receipt RPC requests.
-            let mode = if self.requester_config.mock {
-                RequestMode::Mock
-            } else {
-                RequestMode::Real
-            };
+            let mode =
+                if self.requester_config.mock { RequestMode::Mock } else { RequestMode::Real };
             let new_range_requests = if use_gas_limit {
                 ranges_to_prove
                     .into_iter()
