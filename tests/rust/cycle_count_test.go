@@ -52,7 +52,9 @@ func runCycleCountDiff(ctx context.Context, t *testing.T, env []string) {
 		require.NoError(t, err)
 		writeCycleCountTempFile(t, filepath.Join(base, "scripts/prove", name), data)
 	}
-	run(base, "sysgo_cycle_count", "test_cycle_count_diff", "NEW_BRANCH=false")
+	// Both checkouts can have the same crate versions but different host APIs.
+	// Build the base in its own directory even when CI sets CARGO_TARGET_DIR.
+	run(base, "sysgo_cycle_count", "test_cycle_count_diff", "NEW_BRANCH=false", "CARGO_TARGET_DIR="+t.TempDir())
 	oldStats, err := os.ReadFile(filepath.Join(base, "scripts/prove/old_cycle_stats.json"))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "scripts/prove/old_cycle_stats.json"), oldStats, 0600))
