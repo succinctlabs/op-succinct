@@ -212,10 +212,9 @@ fn parse_receipt_fee_totals(receipts: &Value) -> Result<(u128, u128)> {
             "receipt.effectiveGasPrice",
         )?;
         let l1_fee = receipt
-            .get("l1BlockInfo")
-            .and_then(|info| info.get("l1Fee"))
+            .get("l1Fee")
             .filter(|value| !value.is_null())
-            .map(|value| parse_rpc_quantity(value, "receipt.l1BlockInfo.l1Fee"))
+            .map(|value| parse_rpc_quantity(value, "receipt.l1Fee"))
             .transpose()?
             .unwrap_or_default();
 
@@ -1616,12 +1615,12 @@ mod tests {
             {
                 "gasUsed": "0x2",
                 "effectiveGasPrice": "0x3",
-                "l1BlockInfo": { "l1Fee": "0x5" }
+                "l1Fee": "0x5"
             },
             {
                 "gasUsed": "0x4",
                 "effectiveGasPrice": "0x2",
-                "l1BlockInfo": { "l1Fee": null }
+                "l1Fee": null
             }
         ]);
 
