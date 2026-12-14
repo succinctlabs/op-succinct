@@ -83,5 +83,8 @@ jobs:
         # Fork and Dependabot runs have read-only tokens.
         POST_TO_GITHUB: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
 
+    - name: Check proof utils without default features
+      run: cargo check -p op-succinct-proof-utils --no-default-features
+
     - name: Test AggLayer validity
       run: cargo test -p op-succinct-validity --release --features agglayer --lib
