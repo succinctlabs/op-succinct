@@ -3,7 +3,9 @@ use lazy_static::lazy_static;
 use std::path::PathBuf;
 
 fn get_workspace_root() -> PathBuf {
-    let metadata = MetadataCommand::new().exec().unwrap();
+    // Resolve the workspace from this crate's manifest, not the CLI's working directory.
+    let manifest_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let metadata = MetadataCommand::new().manifest_path(manifest_path).exec().unwrap();
     metadata.workspace_root.into()
 }
 
