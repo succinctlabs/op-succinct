@@ -1269,9 +1269,24 @@ mod tests {
                     reader.read_exact(&mut body).await.unwrap();
                     let request: Value = serde_json::from_slice(&body).unwrap();
                     server_calls.fetch_add(1, AtomicOrdering::Relaxed);
-                    let mut response = respond(path, &request);
-                    response["id"] = request["id"].clone();
-                    response["jsonrpc"] = json!("2.0");
+                    let response = if let Some(requests) = request.as_array() {
+                        Value::Array(
+                            requests
+                                .iter()
+                                .map(|request| {
+                                    let mut response = respond(path, request);
+                                    response["id"] = request["id"].clone();
+                                    response["jsonrpc"] = json!("2.0");
+                                    response
+                                })
+                                .collect(),
+                        )
+                    } else {
+                        let mut response = respond(path, &request);
+                        response["id"] = request["id"].clone();
+                        response["jsonrpc"] = json!("2.0");
+                        response
+                    };
                     let body = response.to_string();
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1291,6 +1306,29 @@ mod tests {
         block["transactions"] = json!([]);
         block["uncles"] = json!([]);
         json!({ "result": block })
+    }
+
+    #[tokio::test]
+    async fn l2_block_data_range_batches_block_and_receipt_calls() {
+        let rpc = TestRpc::new(L1BlockSelectionConfig::default(), |path, request| {
+            assert_eq!(path, "/l2");
+            match request["method"].as_str().unwrap() {
+                "eth_getBlockByNumber" => {
+                    json!({ "result": { "transactions": [], "gasUsed": "0x10" } })
+                }
+                "eth_getBlockReceipts" => json!({ "result": [] }),
+                other => panic!("Unexpected L2 RPC method: {other}"),
+            }
+        })
+        .await;
+
+        let blocks = rpc.fetcher.get_l2_block_data_range(10, 12).await.unwrap();
+
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].block_number, 11);
+        assert_eq!(blocks[1].block_number, 12);
+        assert!(blocks.iter().all(|block| block.gas_used == 16));
+        assert_eq!(rpc.calls.load(AtomicOrdering::Relaxed), 1);
     }
 
     fn safe_head_response(l1: u64, l2: u64) -> Value {
