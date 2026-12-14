@@ -14,6 +14,7 @@ use alloy_consensus::{BlockHeader, Header};
 use alloy_eips::{BlockId, BlockNumberOrTag};
 use alloy_primitives::{address, keccak256, Address, Bytes, B256, U256, U64};
 use alloy_provider::{Provider, ProviderBuilder, RootProvider};
+use alloy_rpc_client::BatchRequest;
 use alloy_rlp::Decodable;
 use alloy_sol_types::SolValue;
 use anyhow::{anyhow, bail, Context, Result};
@@ -429,7 +430,7 @@ impl OPSuccinctDataFetcher {
                 .by_ref()
                 .take(self.rpc_config.batch_size)
                 .collect::<Vec<_>>();
-            let mut batch = self.l2_provider.client().new_batch();
+            let mut batch = BatchRequest::new(self.l2_provider.client());
             let mut pending = Vec::with_capacity(chunk.len());
 
             for block_number in chunk {
