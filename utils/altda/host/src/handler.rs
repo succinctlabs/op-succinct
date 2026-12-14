@@ -1,9 +1,11 @@
-//! `HintHandler` for the `AltDAChainHost`.
+//! [`HintHandler`] for the [`AltDAChainHost`].
 //!
-//! Routes standard kona hints to `SingleChainHintHandler` and handles `altda-commitment`
+//! Routes standard kona hints to [`SingleChainHintHandler`] and handles `altda-commitment`
 //! hints by fetching batch data from the DA server and storing it in the preimage oracle.
 
-use alloy_primitives::hex;
+use std::fmt;
+
+use alloy_primitives::{hex, keccak256, Bytes};
 use anyhow::{bail, ensure, Result};
 use async_trait::async_trait;
 use kona_host::{
@@ -11,6 +13,7 @@ use kona_host::{
 };
 use kona_preimage::PreimageKey;
 use kona_proof::Hint;
+use moka::future::Cache;
 use op_succinct_altda_client_utils::data_source::{
     GENERIC_COMMITMENT_TYPE, KECCAK256_COMMITMENT_TYPE,
 };
@@ -18,11 +21,34 @@ use tracing::info;
 
 use crate::cfg::{AltDAChainHost, AltDAChainProviders, AltDAExtendedHintType};
 
-/// The `HintHandler` for the `AltDAChainHost`.
+/// Verified Keccak256 batches shared by the witnesses of one AltDA host.
+#[derive(Clone)]
+pub struct BatchCache {
+    entries: Cache<[u8; 32], Bytes>,
+}
+
+impl Default for BatchCache {
+    fn default() -> Self {
+        // Budget 128 MiB per host. Charge at least 4 KiB to bound the number of small entries.
+        let entries = Cache::builder()
+            .max_capacity(128 * 1024 * 1024)
+            .weigher(|_, batch: &Bytes| u32::try_from(batch.len()).unwrap_or(u32::MAX).max(4096))
+            .build();
+        Self { entries }
+    }
+}
+
+impl fmt::Debug for BatchCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BatchCache").field("weighted_size", &self.entries.weighted_size()).finish()
+    }
+}
+
+/// The [`HintHandler`] for the [`AltDAChainHost`].
 ///
 /// Routes hints based on their type:
 /// - Standard kona hints (`L1BlockHeader`, `L1Transactions`, etc.) are delegated to
-///   `SingleChainHintHandler`.
+///   [`SingleChainHintHandler`].
 /// - `AltDACommitment` hints are handled by fetching batch data from the DA server.
 #[derive(Debug, Clone, Copy)]
 pub struct AltDAHintHandler;
@@ -49,7 +75,7 @@ impl HintHandler for AltDAHintHandler {
                 .await
             }
             AltDAExtendedHintType::AltDACommitment => {
-                fetch_altda_commitment(&hint, providers, kv).await
+                fetch_altda_commitment(&hint, providers, &cfg.batch_cache, kv).await
             }
         }
     }
@@ -70,6 +96,7 @@ impl HintHandler for AltDAHintHandler {
 async fn fetch_altda_commitment(
     hint: &Hint<AltDAExtendedHintType>,
     providers: &AltDAChainProviders,
+    cache: &BatchCache,
     kv: SharedKeyValueStore,
 ) -> Result<()> {
     let encoded_commitment = &hint.data;
@@ -92,7 +119,7 @@ async fn fetch_altda_commitment(
 
             fetch_keccak256_commitment(
                 commitment_hash,
-                encoded_commitment,
+                cache,
                 &providers.da_server_url,
                 &providers.http_client,
                 kv,
@@ -111,41 +138,51 @@ async fn fetch_altda_commitment(
 /// Fetches a Keccak256 commitment only when its preimage is not already in the KV store.
 async fn fetch_keccak256_commitment(
     commitment_hash: [u8; 32],
-    encoded_commitment: &[u8],
+    cache: &BatchCache,
     da_server_url: &str,
     http_client: &reqwest::Client,
     kv: SharedKeyValueStore,
 ) -> Result<()> {
     let preimage_key = PreimageKey::new_keccak256(commitment_hash).into();
-
-    // Repeated hints for the same commitment are common during witness generation. Avoid
-    // another DA server request when the resolved preimage is already available.
+    // A retained hint can replay even after the shared cache evicts this batch.
     if kv.read().await.get(preimage_key).is_some() {
-        info!(
-            target: "altda_host",
-            "AltDA Keccak256 commitment already cached: 0x{}",
-            hex::encode(commitment_hash)
-        );
         return Ok(());
     }
 
+    // Coalesce concurrent misses on the full hash. Kona's local preimage key keeps only 31 bytes.
+    let batch = cache
+        .entries
+        .try_get_with(commitment_hash, download_batch(commitment_hash, da_server_url, http_client))
+        .await
+        .map_err(|err| anyhow::anyhow!(err))?;
+
+    // The oracle reads from this witness's own KV even on a shared cache hit.
+    kv.write().await.set(preimage_key, batch.to_vec())?;
+    Ok(())
+}
+
+async fn download_batch(
+    commitment_hash: [u8; 32],
+    da_server_url: &str,
+    http_client: &reqwest::Client,
+) -> Result<Bytes> {
     info!(
         target: "altda_host",
         "Fetching AltDA Keccak256 commitment: 0x{}",
         hex::encode(commitment_hash)
     );
 
-    // Fetch batch data from the DA server.
-    // URL format matches Go's DAClient.GetInput:
-    //   GET {url}/get/0x{hex(commitment.Encode())}
-    // where Encode() = [type_byte][commitment_data] = our encoded_commitment
-    let url = format!("{}/get/0x{}", da_server_url, hex::encode(encoded_commitment));
+    // The DA server expects the type byte followed by the full hash.
+    let url = format!(
+        "{da_server_url}/get/0x{KECCAK256_COMMITMENT_TYPE:02x}{}",
+        hex::encode(commitment_hash)
+    );
 
     let response = http_client
         .get(&url)
         .send()
         .await
-        .map_err(|e| anyhow::anyhow!("Failed to fetch from DA server: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("Failed to fetch from DA server: {}", e.without_url()))?;
 
     ensure!(
         response.status().is_success(),
@@ -154,10 +191,15 @@ async fn fetch_keccak256_commitment(
         hex::encode(commitment_hash)
     );
 
-    let batch_data = response
-        .bytes()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to read DA server response body: {e}"))?;
+    let batch_data = response.bytes().await.map_err(|e| {
+        anyhow::anyhow!("Failed to read DA server response body: {}", e.without_url())
+    })?;
+
+    ensure!(
+        keccak256(&batch_data).0 == commitment_hash,
+        "DA server returned data that does not match commitment 0x{}",
+        hex::encode(commitment_hash)
+    );
 
     info!(
         target: "altda_host",
@@ -166,86 +208,8 @@ async fn fetch_keccak256_commitment(
         hex::encode(commitment_hash)
     );
 
-    // Only store a successfully fetched response. The client reads this via:
-    // oracle.get(PreimageKey::new_keccak256(commitment_hash)).
-    kv.write().await.set(preimage_key, batch_data.to_vec())?;
-
-    Ok(())
+    Ok(batch_data.into())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use kona_host::MemoryKeyValueStore;
-    use std::{sync::Arc, time::Duration};
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-        sync::RwLock,
-        time::timeout,
-    };
-
-    #[tokio::test]
-    async fn duplicate_commitment_hint_fetches_from_da_server_once() -> Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let server_requests = Arc::clone(&requests);
-
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await?;
-            server_requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-            let mut request = [0_u8; 1024];
-            let _ = stream.read(&mut request).await?;
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndata")
-                .await?;
-
-            // A second GET would be accepted here. Give the duplicate resolution time to run.
-            let second_request = timeout(Duration::from_millis(100), listener.accept()).await;
-            anyhow::ensure!(second_request.is_err(), "duplicate commitment caused another GET");
-
-            Ok::<(), anyhow::Error>(())
-        });
-
-        let commitment_hash = [7_u8; 32];
-        let mut encoded_commitment = vec![KECCAK256_COMMITMENT_TYPE];
-        encoded_commitment.extend_from_slice(&commitment_hash);
-
-        let kv: SharedKeyValueStore =
-            Arc::new(RwLock::new(MemoryKeyValueStore::new()));
-        let http_client = reqwest::Client::new();
-
-        fetch_keccak256_commitment(
-            commitment_hash,
-            &encoded_commitment,
-            &format!("http://{address}"),
-            &http_client,
-            Arc::clone(&kv),
-        )
-        .await?;
-
-        // The same hint must be served from KV without contacting the DA server again.
-        fetch_keccak256_commitment(
-            commitment_hash,
-            &encoded_commitment,
-            &format!("http://{address}"),
-            &http_client,
-            Arc::clone(&kv),
-        )
-        .await?;
-
-        server.await??;
-
-        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(
-            kv.read()
-                .await
-                .get(PreimageKey::new_keccak256(commitment_hash).into()),
-            Some(b"data".to_vec())
-        );
-
-        Ok(())
-    }
-}
+mod tests;
