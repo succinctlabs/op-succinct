@@ -124,6 +124,20 @@ pub struct RPCConfig {
     pub l2_rpc: Url,
     // TODO(fakedev9999): Make optional if possible.
     pub l2_node_rpc: Url,
+    /// Maximum number of blocks included in one JSON-RPC batch.
+    pub batch_size: usize,
+}
+
+/// Default number of blocks included in one JSON-RPC batch.
+const DEFAULT_RPC_BATCH_SIZE: usize = 10;
+
+/// Read the JSON-RPC batch size. Invalid or zero values retain the safe default.
+fn get_rpc_batch_size_from_env() -> usize {
+    env::var("RPC_BATCH_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|batch_size| *batch_size > 0)
+        .unwrap_or(DEFAULT_RPC_BATCH_SIZE)
 }
 
 /// The mode corresponding to the chain we are fetching data for.
@@ -160,7 +174,65 @@ pub fn get_rpcs_from_env() -> RPCConfig {
         l1_beacon_rpc,
         l2_rpc: Url::parse(&l2_rpc).expect("L2_RPC must be a valid URL"),
         l2_node_rpc: Url::parse(&l2_node_rpc).expect("L2_NODE_RPC must be a valid URL"),
+        batch_size: get_rpc_batch_size_from_env(),
     }
+}
+
+/// Parse an Ethereum JSON-RPC quantity encoded as a hexadecimal string.
+fn parse_rpc_quantity(value: &Value, field: &str) -> Result<u128> {
+    let quantity = value
+        .as_str()
+        .and_then(|value| value.strip_prefix("0x"))
+        .ok_or_else(|| anyhow!("Invalid JSON-RPC quantity for {field}"))?;
+
+    u128::from_str_radix(quantity, 16)
+        .with_context(|| format!("Invalid hexadecimal JSON-RPC quantity for {field}"))
+}
+
+/// Calculate the L1 and total transaction fees from a block's receipt response.
+fn parse_receipt_fee_totals(receipts: &Value) -> Result<(u128, u128)> {
+    let receipts = receipts
+        .as_array()
+        .ok_or_else(|| anyhow!("eth_getBlockReceipts returned a non-array response"))?;
+
+    let mut total_l1_fees = 0u128;
+    let mut total_tx_fees = 0u128;
+
+    for receipt in receipts {
+        let gas_used = parse_rpc_quantity(
+            receipt
+                .get("gasUsed")
+                .ok_or_else(|| anyhow!("Receipt is missing gasUsed"))?,
+            "receipt.gasUsed",
+        )?;
+        let effective_gas_price = parse_rpc_quantity(
+            receipt
+                .get("effectiveGasPrice")
+                .ok_or_else(|| anyhow!("Receipt is missing effectiveGasPrice"))?,
+            "receipt.effectiveGasPrice",
+        )?;
+        let l1_fee = receipt
+            .get("l1BlockInfo")
+            .and_then(|info| info.get("l1Fee"))
+            .filter(|value| !value.is_null())
+            .map(|value| parse_rpc_quantity(value, "receipt.l1BlockInfo.l1Fee"))
+            .transpose()?
+            .unwrap_or_default();
+
+        let tx_fee = effective_gas_price
+            .checked_mul(gas_used)
+            .and_then(|fee| fee.checked_add(l1_fee))
+            .ok_or_else(|| anyhow!("Transaction fee overflow while parsing block receipts"))?;
+
+        total_l1_fees = total_l1_fees
+            .checked_add(l1_fee)
+            .ok_or_else(|| anyhow!("L1 fee total overflow while parsing block receipts"))?;
+        total_tx_fees = total_tx_fees
+            .checked_add(tx_fee)
+            .ok_or_else(|| anyhow!("Transaction fee total overflow while parsing block receipts"))?;
+    }
+
+    Ok((total_l1_fees, total_tx_fees))
 }
 
 /// The info to fetch for a block.
@@ -347,63 +419,87 @@ impl OPSuccinctDataFetcher {
 
     /// Get the aggregate block statistics for a range of blocks exclusive of the start block.
     ///
-    /// When proving a range in OP Succinct, we are proving the transition from the block hash
-    /// of the start block to the block hash of the end block. This means that we don't expend
-    /// resources to "prove" the start block. This is why the start block is not included in the
-    /// range for which we fetch block data.
+    /// Block and receipt requests for each chunk are sent in one JSON-RPC batch. Receipt failures
+    /// retain the existing behavior of recording zero fee data for the affected block.
     pub async fn get_l2_block_data_range(&self, start: u64, end: u64) -> Result<Vec<BlockInfo>> {
-        use futures::stream::{self, StreamExt};
+        let mut block_numbers = (start + 1..=end).peekable();
+        let mut block_data = Vec::new();
 
-        let block_data = stream::iter(start + 1..=end)
-            .map(|block_number| async move {
-                let block =
-                    self.l2_provider.get_block_by_number(block_number.into()).await?.unwrap();
-                let (total_l1_fees, total_tx_fees) =
-                    match self.l2_provider.get_block_receipts(block_number.into()).await {
-                        Ok(Some(receipts)) => {
-                            let l1_fees: u128 = receipts
-                                .iter()
-                                .map(|tx| tx.l1_block_info.l1_fee.unwrap_or(0))
-                                .sum();
-                            let tx_fees: u128 = receipts
-                                .iter()
-                                .map(|tx| {
-                                    tx.inner.effective_gas_price * tx.inner.gas_used as u128 +
-                                        tx.l1_block_info.l1_fee.unwrap_or(0)
-                                })
-                                .sum();
-                            (l1_fees, tx_fees)
-                        }
-                        Ok(None) => {
+        while block_numbers.peek().is_some() {
+            let chunk = block_numbers
+                .by_ref()
+                .take(self.rpc_config.batch_size)
+                .collect::<Vec<_>>();
+            let mut batch = self.l2_provider.client().new_batch();
+            let mut pending = Vec::with_capacity(chunk.len());
+
+            for block_number in chunk {
+                let block = batch.add_call::<_, Value>(
+                    "eth_getBlockByNumber",
+                    &(BlockNumberOrTag::Number(block_number), true),
+                )?;
+                let receipts = batch.add_call::<_, Value>(
+                    "eth_getBlockReceipts",
+                    &(BlockNumberOrTag::Number(block_number),),
+                )?;
+                pending.push((block_number, block, receipts));
+            }
+
+            batch.send().await?;
+
+            for (block_number, block_response, receipts_response) in pending {
+                let block = block_response.await?;
+                let transactions = block
+                    .get("transactions")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow!("eth_getBlockByNumber returned no transactions for block {block_number}"))?;
+                let gas_used = block
+                    .get("gasUsed")
+                    .ok_or_else(|| anyhow!("eth_getBlockByNumber returned no gasUsed for block {block_number}"))?;
+                let gas_used = parse_rpc_quantity(gas_used, "gasUsed")?;
+                let gas_used = u64::try_from(gas_used)
+                    .context("Block gasUsed exceeds the supported u64 range")?;
+
+                let (total_l1_fees, total_tx_fees) = match receipts_response.await {
+                    Ok(Value::Null) => {
+                        tracing::warn!(
+                            block_number,
+                            "eth_getBlockReceipts returned None; fee data will be zero"
+                        );
+                        (0, 0)
+                    }
+                    Ok(receipts) => match parse_receipt_fee_totals(&receipts) {
+                        Ok(fees) => fees,
+                        Err(error) => {
                             tracing::warn!(
                                 block_number,
-                                "eth_getBlockReceipts returned None; fee data will be zero"
+                                error = %error,
+                                "Failed to parse eth_getBlockReceipts; fee data will be zero"
                             );
-                            (0u128, 0u128)
+                            (0, 0)
                         }
-                        Err(e) => {
-                            tracing::warn!(
-                                block_number,
-                                error = %e,
-                                "eth_getBlockReceipts failed; fee data will be zero"
-                            );
-                            (0u128, 0u128)
-                        }
-                    };
+                    },
+                    Err(error) => {
+                        tracing::warn!(
+                            block_number,
+                            error = %error,
+                            "eth_getBlockReceipts failed; fee data will be zero"
+                        );
+                        (0, 0)
+                    }
+                };
 
-                Ok(BlockInfo {
+                block_data.push(BlockInfo {
                     block_number,
-                    transaction_count: block.transactions.len() as u64,
-                    gas_used: block.header.gas_used,
+                    transaction_count: transactions.len() as u64,
+                    gas_used,
                     total_l1_fees,
                     total_tx_fees,
-                })
-            })
-            .buffered(10)
-            .collect::<Vec<Result<BlockInfo>>>()
-            .await;
+                });
+            }
+        }
 
-        block_data.into_iter().collect()
+        Ok(block_data)
     }
 
     pub async fn get_l1_header(&self, block_number: BlockId) -> Result<Header> {
@@ -1137,6 +1233,7 @@ mod tests {
                 l2_rpc: format!("{base}/l2").parse().unwrap(),
                 l2_node_rpc: format!("{base}/node").parse().unwrap(),
                 l1_beacon_rpc: None,
+                batch_size: DEFAULT_RPC_BATCH_SIZE,
             };
             let fetcher = OPSuccinctDataFetcher {
                 l1_provider: Arc::new(
@@ -1511,5 +1608,29 @@ mod tests {
         for response in [json!({}), json!({ "result": null }), json!({ "result": {} })] {
             assert!(classify_safe_db_probe_outcome(&response).is_err(), "{response}");
         }
+    }
+
+    #[test]
+    fn parses_batched_receipt_fee_totals() {
+        let receipts = serde_json::json!([
+            {
+                "gasUsed": "0x2",
+                "effectiveGasPrice": "0x3",
+                "l1BlockInfo": { "l1Fee": "0x5" }
+            },
+            {
+                "gasUsed": "0x4",
+                "effectiveGasPrice": "0x2",
+                "l1BlockInfo": { "l1Fee": null }
+            }
+        ]);
+
+        assert_eq!(parse_receipt_fee_totals(&receipts).unwrap(), (5, 19));
+    }
+
+    #[test]
+    fn rejects_malformed_rpc_quantities() {
+        assert!(parse_rpc_quantity(&serde_json::json!("not-hex"), "test").is_err());
+        assert!(parse_rpc_quantity(&serde_json::json!(16), "test").is_err());
     }
 }
