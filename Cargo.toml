@@ -36,6 +36,8 @@ thiserror = { version = "2.0.3" }
 cfg-if = "1.0.0"
 spin = { version = "0.10.0" }
 lru = "0.12.3"
+moka = { version = "0.12.16", features = ["future"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 async-trait = "0.1.80"
 sha2 = "0.10.8"
 tokio = { version = "1.44.2", features = ["full"] }

@@ -10,12 +10,13 @@ use async_trait::async_trait;
 use op_succinct_altda_client_utils::executor::AltDAWitnessExecutor;
 use op_succinct_host_utils::{fetcher::OPSuccinctDataFetcher, host::OPSuccinctHost};
 
-use crate::{cfg::AltDAChainHost, witness_generator::AltDAWitnessGenerator};
+use crate::{cfg::AltDAChainHost, handler::BatchCache, witness_generator::AltDAWitnessGenerator};
 
 #[derive(Clone)]
 pub struct AltDAOPSuccinctHost {
     pub fetcher: Arc<OPSuccinctDataFetcher>,
     witness_generator: Arc<AltDAWitnessGenerator>,
+    batch_cache: BatchCache,
 }
 
 #[async_trait]
@@ -47,7 +48,7 @@ impl OPSuccinctHost for AltDAOPSuccinctHost {
         // running the host binary with the `--altda-server-url` flag or `ALTDA_SERVER_URL` env.
         let altda_server_url = std::env::var("ALTDA_SERVER_URL").ok();
 
-        Ok(AltDAChainHost { single_host, altda_server_url })
+        Ok(AltDAChainHost { single_host, altda_server_url, batch_cache: self.batch_cache.clone() })
     }
 
     fn get_l1_head_hash(&self, args: &Self::Args) -> Option<B256> {
@@ -59,6 +60,7 @@ impl AltDAOPSuccinctHost {
     pub fn new(fetcher: Arc<OPSuccinctDataFetcher>) -> Self {
         Self {
             fetcher,
+            batch_cache: BatchCache::default(),
             witness_generator: Arc::new(AltDAWitnessGenerator {
                 executor: AltDAWitnessExecutor::new(),
             }),
