@@ -275,6 +275,12 @@ contract OPSuccinctL2OutputOracle is Initializable, ISemver {
             rangeVkeyCommitment: _initParams.rangeVkeyCommitment,
             rollupConfigHash: _initParams.rollupConfigHash
         });
+        emit OpSuccinctConfigUpdated(
+            GENESIS_CONFIG_NAME,
+            _initParams.aggregationVkey,
+            _initParams.rangeVkeyCommitment,
+            _initParams.rollupConfigHash
+        );
 
         verifier = _initParams.verifier;
 
