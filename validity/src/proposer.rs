@@ -492,9 +492,10 @@ where
             &requests,
         );
 
-        let ranges_to_prove = if self.requester_config.evm_gas_limit > 0 {
+        let use_gas_limit = self.requester_config.evm_gas_limit > 0;
+        let mut all_block_infos = HashMap::new();
+        let ranges_to_prove = if use_gas_limit {
             // Use gas-based splitting
-            let mut all_block_infos = std::collections::HashMap::new();
             for &Range { start, end } in &disjoint_ranges {
                 if start < end {
                     let block_data = self
@@ -528,28 +529,59 @@ where
         } else {
             info!("Inserting {} range proof requests into the database.", ranges_to_prove.len());
 
-            // Create range proof requests for the ranges to prove in parallel
-            let new_range_requests = stream::iter(ranges_to_prove)
-                .map(|range| {
-                    let mode = if self.requester_config.mock {
-                        RequestMode::Mock
-                    } else {
-                        RequestMode::Real
-                    };
-                    OPSuccinctRequest::create_range_request(
-                        mode,
-                        range.start,
-                        range.end,
-                        self.program_config.commitments.range_vkey_commitment,
-                        self.program_config.commitments.rollup_config_hash,
-                        self.requester_config.l1_chain_id,
-                        self.requester_config.l2_chain_id,
-                        self.driver_config.fetcher.clone(),
-                    )
-                })
-                .buffered(10) // Do 10 at a time, otherwise it's too slow when fetching the block range data.
-                .try_collect::<Vec<OPSuccinctRequest>>()
-                .await?;
+            // Gas-based splitting already fetched every block. Reuse those results instead
+            // of issuing a second set of block and receipt RPC requests.
+            let mode = if self.requester_config.mock {
+                RequestMode::Mock
+            } else {
+                RequestMode::Real
+            };
+            let new_range_requests = if use_gas_limit {
+                ranges_to_prove
+                    .into_iter()
+                    .map(|range| {
+                        let mut block_data = all_block_infos
+                            .range((range.start + 1)..=range.end)
+                            .map(|(_, block_info)| block_info.clone())
+                            .collect::<Vec<_>>();
+                        block_data.sort_by_key(|block_info| block_info.block_number);
+                        anyhow::ensure!(
+                            block_data.len() as i64 == range.end - range.start,
+                            "Missing prefetched block data for range ({}, {}]",
+                            range.start,
+                            range.end
+                        );
+
+                        Ok(OPSuccinctRequest::new_range_request(
+                            mode,
+                            range.start,
+                            range.end,
+                            self.program_config.commitments.range_vkey_commitment,
+                            self.program_config.commitments.rollup_config_hash,
+                            block_data,
+                            self.requester_config.l1_chain_id,
+                            self.requester_config.l2_chain_id,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                stream::iter(ranges_to_prove)
+                    .map(|range| {
+                        OPSuccinctRequest::create_range_request(
+                            mode,
+                            range.start,
+                            range.end,
+                            self.program_config.commitments.range_vkey_commitment,
+                            self.program_config.commitments.rollup_config_hash,
+                            self.requester_config.l1_chain_id,
+                            self.requester_config.l2_chain_id,
+                            self.driver_config.fetcher.clone(),
+                        )
+                    })
+                    .buffered(10)
+                    .try_collect::<Vec<OPSuccinctRequest>>()
+                    .await?
+            };
 
             // Insert the new range proof requests into the database.
             self.driver_config.driver_db_client.insert_requests(&new_range_requests).await?;
