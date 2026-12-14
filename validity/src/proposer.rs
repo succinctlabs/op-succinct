@@ -541,7 +541,10 @@ where
                     .into_iter()
                     .map(|range| {
                         let mut block_data = all_block_infos
-                            .range((range.start + 1)..=range.end)
+                            .iter()
+                            .filter(|(block_number, _)| {
+                                **block_number > range.start && **block_number <= range.end
+                            })
                             .map(|(_, block_info)| block_info.clone())
                             .collect::<Vec<_>>();
                         block_data.sort_by_key(|block_info| block_info.block_number);
