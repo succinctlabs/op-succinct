@@ -14,8 +14,8 @@ use alloy_consensus::{BlockHeader, Header};
 use alloy_eips::{BlockId, BlockNumberOrTag};
 use alloy_primitives::{address, keccak256, Address, Bytes, B256, U256, U64};
 use alloy_provider::{Provider, ProviderBuilder, RootProvider};
-use alloy_rpc_client::BatchRequest;
 use alloy_rlp::Decodable;
+use alloy_rpc_client::BatchRequest;
 use alloy_sol_types::SolValue;
 use anyhow::{anyhow, bail, Context, Result};
 use futures::{stream, StreamExt};
@@ -201,9 +201,7 @@ fn parse_receipt_fee_totals(receipts: &Value) -> Result<(u128, u128)> {
 
     for receipt in receipts {
         let gas_used = parse_rpc_quantity(
-            receipt
-                .get("gasUsed")
-                .ok_or_else(|| anyhow!("Receipt is missing gasUsed"))?,
+            receipt.get("gasUsed").ok_or_else(|| anyhow!("Receipt is missing gasUsed"))?,
             "receipt.gasUsed",
         )?;
         let effective_gas_price = parse_rpc_quantity(
@@ -227,9 +225,9 @@ fn parse_receipt_fee_totals(receipts: &Value) -> Result<(u128, u128)> {
         total_l1_fees = total_l1_fees
             .checked_add(l1_fee)
             .ok_or_else(|| anyhow!("L1 fee total overflow while parsing block receipts"))?;
-        total_tx_fees = total_tx_fees
-            .checked_add(tx_fee)
-            .ok_or_else(|| anyhow!("Transaction fee total overflow while parsing block receipts"))?;
+        total_tx_fees = total_tx_fees.checked_add(tx_fee).ok_or_else(|| {
+            anyhow!("Transaction fee total overflow while parsing block receipts")
+        })?;
     }
 
     Ok((total_l1_fees, total_tx_fees))
@@ -426,10 +424,7 @@ impl OPSuccinctDataFetcher {
         let mut block_data = Vec::new();
 
         while block_numbers.peek().is_some() {
-            let chunk = block_numbers
-                .by_ref()
-                .take(self.rpc_config.batch_size)
-                .collect::<Vec<_>>();
+            let chunk = block_numbers.by_ref().take(self.rpc_config.batch_size).collect::<Vec<_>>();
             let mut batch = BatchRequest::new(self.l2_provider.client());
             let mut pending = Vec::with_capacity(chunk.len());
 
@@ -453,9 +448,9 @@ impl OPSuccinctDataFetcher {
                     .get("transactions")
                     .and_then(Value::as_array)
                     .ok_or_else(|| anyhow!("eth_getBlockByNumber returned no transactions for block {block_number}"))?;
-                let gas_used = block
-                    .get("gasUsed")
-                    .ok_or_else(|| anyhow!("eth_getBlockByNumber returned no gasUsed for block {block_number}"))?;
+                let gas_used = block.get("gasUsed").ok_or_else(|| {
+                    anyhow!("eth_getBlockByNumber returned no gasUsed for block {block_number}")
+                })?;
                 let gas_used = parse_rpc_quantity(gas_used, "gasUsed")?;
                 let gas_used = u64::try_from(gas_used)
                     .context("Block gasUsed exceeds the supported u64 range")?;
