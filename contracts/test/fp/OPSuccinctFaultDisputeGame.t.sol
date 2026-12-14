@@ -595,29 +595,37 @@ contract OPSuccinctFaultDisputeGameTest is Test {
         vm.stopPrank();
     }
 
-    // =========================================
-    // Test: Cannot create a game with a parent game that is not respected
-    // =========================================
-    function testParentGameNotRespected() public {
-        // Create a game that is not respected at index 2.
+    function testParentNotRespectedAtCreation() public {
+        portal.setRespectedGameType(GameType.wrap(43));
+        vm.warp(block.timestamp + 1);
+
         vm.startPrank(proposer);
-        vm.deal(proposer, 1 ether);
+        vm.deal(proposer, 2 ether);
+        IDisputeGame parent = factory.create{value: 1 ether}(
+            gameType, Claim.wrap(keccak256("unrespected-parent")), abi.encodePacked(uint256(3000), type(uint32).max)
+        );
+        assertFalse(anchorStateRegistry.isGameRespected(parent));
+        assertFalse(anchorStateRegistry.isGameRetired(parent));
+
+        uint32 parentIndex = uint32(factory.gameCount() - 1);
+        vm.expectRevert(InvalidParentGame.selector);
         factory.create{value: 1 ether}(
-            gameType, Claim.wrap(keccak256("not-respected-parent-game")), abi.encodePacked(uint256(3000), uint32(1))
+            gameType, Claim.wrap(keccak256("child-of-unrespected-parent")), abi.encodePacked(uint256(4000), parentIndex)
         );
         vm.stopPrank();
+    }
 
-        // Set the respected game type to a different game type.
+    function testParentGameRetired() public {
+        // The portal retires existing games when the respected game type changes.
         portal.setRespectedGameType(GameType.wrap(43));
+        assertTrue(anchorStateRegistry.isGameRespected(game));
+        assertTrue(anchorStateRegistry.isGameRetired(game));
 
-        // Try to create a game with a parent game that is not respected.
         vm.startPrank(proposer);
         vm.deal(proposer, 1 ether);
         vm.expectRevert(InvalidParentGame.selector);
         factory.create{value: 1 ether}(
-            gameType,
-            Claim.wrap(keccak256("child-with-not-respected-parent")),
-            abi.encodePacked(uint256(4000), uint32(2))
+            gameType, Claim.wrap(keccak256("child-of-retired-parent")), abi.encodePacked(uint256(3000), uint32(1))
         );
         vm.stopPrank();
     }
@@ -648,15 +656,6 @@ contract OPSuccinctFaultDisputeGameTest is Test {
         _game.resolve();
         vm.warp(_game.resolvedAt().raw() + portal.disputeGameFinalityDelaySeconds() + 1 seconds);
         _game.closeGame();
-    }
-
-    // =========================================
-    // Test: Check if anchor game is updated
-    // =========================================
-    function testAnchorGameUpdated() public {
-        _finalizeAndClose(game);
-
-        assertEq(address(anchorStateRegistry.anchorGame()), address(game));
     }
 
     // =========================================
@@ -880,7 +879,7 @@ contract OPSuccinctFaultDisputeGameTest is Test {
     // =========================================
     // Test: uint32.max uses latest anchor after multiple advances
     // =========================================
-    function testGenesisPathUsesLatestAnchorAfterMultipleAdvances() public {
+    function testRetirementRecoveryUsesLatestAnchorAfterMultipleAdvances() public {
         // Advance anchor twice: game (l2SeqNum=2000) then game3 (l2SeqNum=3000).
         _finalizeAndClose(game);
         assertEq(address(anchorStateRegistry.anchorGame()), address(game));
@@ -899,7 +898,13 @@ contract OPSuccinctFaultDisputeGameTest is Test {
         _finalizeAndClose(game3);
         assertEq(address(anchorStateRegistry.anchorGame()), address(game3));
 
-        // uint32.max should now start from game3's root (latest anchor).
+        // Switching back to this game type must preserve the latest anchor.
+        portal.setRespectedGameType(GameType.wrap(43));
+        vm.warp(block.timestamp + 1);
+        portal.setRespectedGameType(gameType);
+        assertTrue(anchorStateRegistry.isGameRetired(game3));
+        vm.warp(block.timestamp + 1);
+
         vm.startPrank(proposer);
         vm.deal(proposer, 1 ether);
         OPSuccinctFaultDisputeGame latest = OPSuccinctFaultDisputeGame(

@@ -66,12 +66,17 @@ contract AccessManagerTest is Test {
 
     function testSetProposer() public {
         vm.prank(owner);
+        vm.expectEmit(true, false, false, true);
+        emit ProposerPermissionUpdated(proposer1, true);
         accessManager.setProposer(proposer1, true);
         assertTrue(accessManager.proposers(proposer1));
+        assertTrue(accessManager.isAllowedProposer(proposer1));
+        assertFalse(accessManager.isAllowedProposer(randomUser));
 
         vm.prank(owner);
         accessManager.setProposer(proposer1, false);
         assertFalse(accessManager.proposers(proposer1));
+        assertFalse(accessManager.isAllowedProposer(proposer1));
     }
 
     function testSetProposerOnlyOwner() public {
@@ -82,26 +87,23 @@ contract AccessManagerTest is Test {
 
     function testSetChallenger() public {
         vm.prank(owner);
+        vm.expectEmit(true, false, false, true);
+        emit ChallengerPermissionUpdated(challenger1, true);
         accessManager.setChallenger(challenger1, true);
         assertTrue(accessManager.challengers(challenger1));
+        assertTrue(accessManager.isAllowedChallenger(challenger1));
+        assertFalse(accessManager.isAllowedChallenger(randomUser));
 
         vm.prank(owner);
         accessManager.setChallenger(challenger1, false);
         assertFalse(accessManager.challengers(challenger1));
+        assertFalse(accessManager.isAllowedChallenger(challenger1));
     }
 
     function testSetChallengerOnlyOwner() public {
         vm.prank(randomUser);
         vm.expectRevert("Ownable: caller is not the owner");
         accessManager.setChallenger(challenger1, true);
-    }
-
-    function testIsAllowedProposer_ApprovedProposer() public {
-        vm.prank(owner);
-        accessManager.setProposer(proposer1, true);
-
-        assertTrue(accessManager.isAllowedProposer(proposer1));
-        assertFalse(accessManager.isAllowedProposer(randomUser));
     }
 
     function testIsAllowedProposer_PermissionlessMode() public {
@@ -112,14 +114,6 @@ contract AccessManagerTest is Test {
         assertTrue(accessManager.isAllowedProposer(proposer1));
         assertTrue(accessManager.isAllowedProposer(randomUser));
         assertTrue(accessManager.isAllowedProposer(address(0x9999)));
-    }
-
-    function testIsAllowedChallenger_ApprovedChallenger() public {
-        vm.prank(owner);
-        accessManager.setChallenger(challenger1, true);
-
-        assertTrue(accessManager.isAllowedChallenger(challenger1));
-        assertFalse(accessManager.isAllowedChallenger(randomUser));
     }
 
     function testIsAllowedChallenger_PermissionlessMode() public {
@@ -144,18 +138,6 @@ contract AccessManagerTest is Test {
         assertTrue(accessManager.isAllowedChallenger(randomUser));
     }
 
-    function testEvents() public {
-        vm.prank(owner);
-        vm.expectEmit(true, false, false, true);
-        emit ProposerPermissionUpdated(proposer1, true);
-        accessManager.setProposer(proposer1, true);
-
-        vm.prank(owner);
-        vm.expectEmit(true, false, false, true);
-        emit ChallengerPermissionUpdated(challenger1, true);
-        accessManager.setChallenger(challenger1, true);
-    }
-
     // Event declarations for testing
     event ProposerPermissionUpdated(address indexed proposer, bool allowed);
     event ChallengerPermissionUpdated(address indexed challenger, bool allowed);
@@ -166,22 +148,13 @@ contract AccessManagerTest is Test {
         assertEq(accessManager.getLastProposalTimestamp(), accessManager.DEPLOYMENT_TIMESTAMP());
     }
 
-    function testGetLastProposalTimestamp_FindsOPSuccinctGame() public {
-        uint64 newTimestamp = uint64(accessManager.DEPLOYMENT_TIMESTAMP()) + 1;
-        MockDisputeGameFactory(address(mockFactory))
-            .addGame(GameType.wrap(OP_SUCCINCT_FAULT_DISPUTE_GAME_TYPE), newTimestamp);
+    function testGetLastProposalTimestamp_SkipsNewerGamesOfOtherTypes() public {
+        MockDisputeGameFactory factory = MockDisputeGameFactory(address(mockFactory));
+        uint64 proposalTime = uint64(accessManager.DEPLOYMENT_TIMESTAMP()) + 1;
+        factory.addGame(GameType.wrap(OP_SUCCINCT_FAULT_DISPUTE_GAME_TYPE), proposalTime);
+        assertEq(accessManager.getLastProposalTimestamp(), proposalTime);
 
-        assertEq(accessManager.getLastProposalTimestamp(), newTimestamp);
-    }
-
-    function testGetLastProposalTimestamp_SkipsNonOPSuccinctGames() public {
-        uint64 cannonTimestamp = uint64(accessManager.DEPLOYMENT_TIMESTAMP()) + 2;
-        MockDisputeGameFactory(address(mockFactory)).addGame(GameType.wrap(0), cannonTimestamp);
-
-        uint64 opSuccinctTimestamp = uint64(accessManager.DEPLOYMENT_TIMESTAMP()) + 1;
-        MockDisputeGameFactory(address(mockFactory))
-            .addGame(GameType.wrap(OP_SUCCINCT_FAULT_DISPUTE_GAME_TYPE), opSuccinctTimestamp);
-
-        assertEq(accessManager.getLastProposalTimestamp(), opSuccinctTimestamp);
+        factory.addGame(GameType.wrap(0), proposalTime + 1);
+        assertEq(accessManager.getLastProposalTimestamp(), proposalTime);
     }
 }
