@@ -54,11 +54,12 @@ async fn main() -> Result<()> {
         "L1 block selection configured"
     );
 
-    let fetcher =
+    let mut fetcher =
         OPSuccinctDataFetcher::new_with_rollup_config_and_l1_selection(l1_selection).await?;
 
-    // Read the environment variables.
+    // Read the environment variables and apply the shared RPC concurrency setting.
     let env_config = read_proposer_env().await?;
+    fetcher.rpc_config.concurrency = env_config.rpc_concurrency;
 
     let db_client = Arc::new(DriverDBClient::new(&env_config.db_url).await?);
 
@@ -79,6 +80,7 @@ async fn main() -> Result<()> {
         dgf_address: env_config.dgf_address,
         evm_gas_limit: env_config.evm_gas_limit,
         range_proof_interval: env_config.range_proof_interval,
+        rpc_concurrency: env_config.rpc_concurrency,
         max_concurrent_witness_gen: env_config.max_concurrent_witness_gen,
         max_concurrent_proof_requests: env_config.max_concurrent_proof_requests,
         range_proof_strategy: env_config.range_proof_strategy,
