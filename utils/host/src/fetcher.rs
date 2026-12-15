@@ -439,8 +439,14 @@ impl OPSuccinctDataFetcher {
             return Ok(Vec::new());
         }
 
-        anyhow::ensure!(self.rpc_config.batch_size > 0, "RPC_BATCH_SIZE must be greater than zero");
-        anyhow::ensure!(self.rpc_config.concurrency > 0, "RPC_CONCURRENCY must be greater than zero");
+        anyhow::ensure!(
+            self.rpc_config.batch_size > 0,
+            "RPC_BATCH_SIZE must be greater than zero"
+        );
+        anyhow::ensure!(
+            self.rpc_config.concurrency > 0,
+            "RPC_CONCURRENCY must be greater than zero"
+        );
 
         let chunks = stream::iter(start + 1..=end).chunks(self.rpc_config.batch_size);
         let results = chunks
@@ -468,7 +474,11 @@ impl OPSuccinctDataFetcher {
                     let transactions = block
                         .get("transactions")
                         .and_then(Value::as_array)
-                        .ok_or_else(|| anyhow!("eth_getBlockByNumber returned no transactions for block {block_number}"))?;
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "eth_getBlockByNumber returned no transactions for block {block_number}"
+                            )
+                        })?;
                     let gas_used = block.get("gasUsed").ok_or_else(|| {
                         anyhow!("eth_getBlockByNumber returned no gasUsed for block {block_number}")
                     })?;
@@ -1338,7 +1348,10 @@ mod tests {
     #[test]
     fn rpc_limits_use_defaults_for_missing_invalid_and_zero_values() {
         assert_eq!(parse_rpc_limit(None, DEFAULT_RPC_CONCURRENCY), DEFAULT_RPC_CONCURRENCY);
-        assert_eq!(parse_rpc_limit(Some("invalid"), DEFAULT_RPC_CONCURRENCY), DEFAULT_RPC_CONCURRENCY);
+        assert_eq!(
+            parse_rpc_limit(Some("invalid"), DEFAULT_RPC_CONCURRENCY),
+            DEFAULT_RPC_CONCURRENCY
+        );
         assert_eq!(parse_rpc_limit(Some("0"), DEFAULT_RPC_CONCURRENCY), DEFAULT_RPC_CONCURRENCY);
         assert_eq!(parse_rpc_limit(Some("4"), DEFAULT_RPC_CONCURRENCY), 4);
     }
