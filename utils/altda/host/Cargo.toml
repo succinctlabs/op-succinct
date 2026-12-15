@@ -23,9 +23,13 @@ alloy-primitives.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 clap.workspace = true
+moka.workspace = true
 reqwest.workspace = true
 rkyv.workspace = true
 serde.workspace = true
 sp1-sdk.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

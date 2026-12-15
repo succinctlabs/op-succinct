@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ethereum-optimism/optimism/op-devstack/devtest"
+	"github.com/ethereum-optimism/optimism/op-devstack/stack"
 	"github.com/stretchr/testify/require"
 	opspresets "github.com/succinctlabs/op-succinct/presets"
 	"github.com/succinctlabs/op-succinct/utils"
@@ -35,14 +36,21 @@ func TestValidityProposer_ExternalAggregation(gt *testing.T) {
 	cfg.MaxConcurrentProofRequests = &capacity
 	cfg.MaxConcurrentWitnessGen = &capacity
 	cfg.EnvFilePath = filepath.Join(gt.TempDir(), "proposer.env")
+	features := "agglayer"
+	var options []stack.CommonOption
+	if os.Getenv("AGGLAYER_TEST_ALTDA") == "1" {
+		cfg.Features = "altda"
+		features = "agglayer,altda"
+		options = append(options, opspresets.WithAltDA())
+	}
 	t := devtest.SerialT(gt)
-	sys := opspresets.NewValiditySystem(t, cfg, opspresets.DefaultL2ChainConfig())
+	sys := opspresets.NewValiditySystem(t, cfg, opspresets.DefaultL2ChainConfig(), options...)
 
 	ctx, cancel := context.WithTimeout(t.Ctx(), 10*time.Minute)
 	defer cancel()
 	// Use the generated Rust client and keep the scenario definitions in one place.
 	cmd := exec.CommandContext(ctx, "cargo", "test", "--release", "-p", "op-succinct-validity",
-		"--features", "agglayer", "--test", "external_aggregation",
+		"--features", features, "--test", "external_aggregation",
 		"--", "--ignored", "--test-threads=1", "--nocapture")
 	cmd.Dir = utils.RepoRoot()
 	cmd.Env = append(os.Environ(), "AGGLAYER_TEST_ENV_FILE="+cfg.EnvFilePath)
