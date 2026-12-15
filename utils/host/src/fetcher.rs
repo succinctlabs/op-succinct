@@ -442,13 +442,8 @@ impl OPSuccinctDataFetcher {
         anyhow::ensure!(self.rpc_config.batch_size > 0, "RPC_BATCH_SIZE must be greater than zero");
         anyhow::ensure!(self.rpc_config.concurrency > 0, "RPC_CONCURRENCY must be greater than zero");
 
-        let chunks = (start + 1..=end)
-            .collect::<Vec<_>>()
-            .chunks(self.rpc_config.batch_size)
-            .map(|chunk| chunk.to_vec())
-            .collect::<Vec<_>>();
-
-        let results = stream::iter(chunks)
+        let chunks = stream::iter(start + 1..=end).chunks(self.rpc_config.batch_size);
+        let results = chunks
             .map(|chunk| async move {
                 let mut batch = BatchRequest::new(self.l2_provider.client());
                 let mut pending = Vec::with_capacity(chunk.len());
