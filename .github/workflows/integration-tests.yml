@@ -85,13 +85,9 @@ jobs:
       if: matrix.run_real && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true')
       run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
-    - name: Install Go
+    - name: Setup Go
       if: matrix.run_real && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true')
-      run: |
-        GO_ARCH=$(dpkg --print-architecture)
-        curl -LO https://go.dev/dl/go1.24.0.linux-${GO_ARCH}.tar.gz
-        sudo tar -C /usr/local -xzf go1.24.0.linux-${GO_ARCH}.tar.gz
-        echo "/usr/local/go/bin" >> $GITHUB_PATH
+      uses: ./.github/actions/setup-go
 
     - name: Install Foundry
       if: matrix.run_real && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true')
@@ -192,12 +188,8 @@ jobs:
     - name: Install protobuf compiler
       run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
-    - name: Install Go
-      run: |
-        GO_ARCH=$(dpkg --print-architecture)
-        curl -LO https://go.dev/dl/go1.24.0.linux-${GO_ARCH}.tar.gz
-        sudo tar -C /usr/local -xzf go1.24.0.linux-${GO_ARCH}.tar.gz
-        echo "/usr/local/go/bin" >> $GITHUB_PATH
+    - name: Setup Go
+      uses: ./.github/actions/setup-go
 
     - name: Install Foundry
       uses: foundry-rs/foundry-toolchain@v1
