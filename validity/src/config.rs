@@ -54,6 +54,7 @@ pub struct RequesterConfig {
     pub evm_gas_limit: u64,
     /// The number of blocks in each range proof. Used when gas_limit is 0.
     pub range_proof_interval: u64,
+    pub rpc_concurrency: usize,
     pub submission_interval: u64,
     pub max_concurrent_witness_gen: u64,
     pub max_concurrent_proof_requests: u64,
@@ -123,6 +124,7 @@ impl RequesterConfig {
             dgf_address = %self.dgf_address,
             evm_gas_limit = self.evm_gas_limit,
             range_proof_interval = self.range_proof_interval,
+            rpc_concurrency = self.rpc_concurrency,
             submission_interval = self.submission_interval,
             max_concurrent_witness_gen = self.max_concurrent_witness_gen,
             max_concurrent_proof_requests = self.max_concurrent_proof_requests,

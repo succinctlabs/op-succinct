@@ -492,9 +492,10 @@ where
             &requests,
         );
 
-        let ranges_to_prove = if self.requester_config.evm_gas_limit > 0 {
+        let use_gas_limit = self.requester_config.evm_gas_limit > 0;
+        let mut all_block_infos = HashMap::new();
+        let ranges_to_prove = if use_gas_limit {
             // Use gas-based splitting
-            let mut all_block_infos = std::collections::HashMap::new();
             for &Range { start, end } in &disjoint_ranges {
                 if start < end {
                     let block_data = self
@@ -523,33 +524,68 @@ where
             )
         };
 
+        // Sort the prefetched block metadata once so each range can reuse a contiguous slice
+        // instead of rescanning the entire catch-up backlog for every request.
+        let mut all_block_infos = all_block_infos.into_values().collect::<Vec<_>>();
+        all_block_infos.sort_by_key(|block_info| block_info.block_number);
+
         if ranges_to_prove.is_empty() {
             warn!("No range proof requests inserted into the database.")
         } else {
             info!("Inserting {} range proof requests into the database.", ranges_to_prove.len());
 
-            // Create range proof requests for the ranges to prove in parallel
-            let new_range_requests = stream::iter(ranges_to_prove)
-                .map(|range| {
-                    let mode = if self.requester_config.mock {
-                        RequestMode::Mock
-                    } else {
-                        RequestMode::Real
-                    };
-                    OPSuccinctRequest::create_range_request(
-                        mode,
-                        range.start,
-                        range.end,
-                        self.program_config.commitments.range_vkey_commitment,
-                        self.program_config.commitments.rollup_config_hash,
-                        self.requester_config.l1_chain_id,
-                        self.requester_config.l2_chain_id,
-                        self.driver_config.fetcher.clone(),
-                    )
-                })
-                .buffered(10) // Do 10 at a time, otherwise it's too slow when fetching the block range data.
-                .try_collect::<Vec<OPSuccinctRequest>>()
-                .await?;
+            // Gas-based splitting already fetched every block. Reuse those results instead
+            // of issuing a second set of block and receipt RPC requests.
+            let mode =
+                if self.requester_config.mock { RequestMode::Mock } else { RequestMode::Real };
+            let new_range_requests = if use_gas_limit {
+                ranges_to_prove
+                    .into_iter()
+                    .map(|range| {
+                        let start_index = all_block_infos.partition_point(|block_info| {
+                            block_info.block_number as i64 <= range.start
+                        });
+                        let end_index = all_block_infos.partition_point(|block_info| {
+                            block_info.block_number as i64 <= range.end
+                        });
+                        let block_data = all_block_infos[start_index..end_index].to_vec();
+                        anyhow::ensure!(
+                            block_data.len() as i64 == range.end - range.start,
+                            "Missing prefetched block data for range ({}, {}]",
+                            range.start,
+                            range.end
+                        );
+
+                        Ok(OPSuccinctRequest::new_range_request(
+                            mode,
+                            range.start,
+                            range.end,
+                            self.program_config.commitments.range_vkey_commitment,
+                            self.program_config.commitments.rollup_config_hash,
+                            block_data,
+                            self.requester_config.l1_chain_id,
+                            self.requester_config.l2_chain_id,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                stream::iter(ranges_to_prove)
+                    .map(|range| {
+                        OPSuccinctRequest::create_range_request(
+                            mode,
+                            range.start,
+                            range.end,
+                            self.program_config.commitments.range_vkey_commitment,
+                            self.program_config.commitments.rollup_config_hash,
+                            self.requester_config.l1_chain_id,
+                            self.requester_config.l2_chain_id,
+                            self.driver_config.fetcher.clone(),
+                        )
+                    })
+                    .buffered(self.requester_config.rpc_concurrency)
+                    .try_collect::<Vec<OPSuccinctRequest>>()
+                    .await?
+            };
 
             // Insert the new range proof requests into the database.
             self.driver_config.driver_db_client.insert_requests(&new_range_requests).await?;
