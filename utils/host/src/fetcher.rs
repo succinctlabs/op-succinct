@@ -127,18 +127,32 @@ pub struct RPCConfig {
     pub l2_node_rpc: Url,
     /// Maximum number of blocks included in one JSON-RPC batch.
     pub batch_size: usize,
+    /// Maximum number of JSON-RPC batches processed concurrently.
+    pub concurrency: usize,
 }
 
 /// Default number of blocks included in one JSON-RPC batch.
 const DEFAULT_RPC_BATCH_SIZE: usize = 10;
 
+/// Default number of concurrent RPC batches.
+pub const DEFAULT_RPC_CONCURRENCY: usize = 10;
+
+/// Parse a positive RPC limit, falling back when the value is missing or invalid.
+fn parse_rpc_limit(value: Option<&str>, default: usize) -> usize {
+    value
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|limit| *limit > 0)
+        .unwrap_or(default)
+}
+
 /// Read the JSON-RPC batch size. Invalid or zero values retain the safe default.
 fn get_rpc_batch_size_from_env() -> usize {
-    env::var("RPC_BATCH_SIZE")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|batch_size| *batch_size > 0)
-        .unwrap_or(DEFAULT_RPC_BATCH_SIZE)
+    parse_rpc_limit(env::var("RPC_BATCH_SIZE").ok().as_deref(), DEFAULT_RPC_BATCH_SIZE)
+}
+
+/// Read the maximum number of concurrent JSON-RPC batches.
+pub fn get_rpc_concurrency_from_env() -> usize {
+    parse_rpc_limit(env::var("RPC_CONCURRENCY").ok().as_deref(), DEFAULT_RPC_CONCURRENCY)
 }
 
 /// The mode corresponding to the chain we are fetching data for.
@@ -176,6 +190,7 @@ pub fn get_rpcs_from_env() -> RPCConfig {
         l2_rpc: Url::parse(&l2_rpc).expect("L2_RPC must be a valid URL"),
         l2_node_rpc: Url::parse(&l2_node_rpc).expect("L2_NODE_RPC must be a valid URL"),
         batch_size: get_rpc_batch_size_from_env(),
+        concurrency: get_rpc_concurrency_from_env(),
     }
 }
 
@@ -420,81 +435,97 @@ impl OPSuccinctDataFetcher {
     /// Block and receipt requests for each chunk are sent in one JSON-RPC batch. Receipt failures
     /// retain the existing behavior of recording zero fee data for the affected block.
     pub async fn get_l2_block_data_range(&self, start: u64, end: u64) -> Result<Vec<BlockInfo>> {
-        let mut block_numbers = (start + 1..=end).peekable();
-        let mut block_data = Vec::new();
+        if start >= end {
+            return Ok(Vec::new());
+        }
 
-        while block_numbers.peek().is_some() {
-            let chunk = block_numbers.by_ref().take(self.rpc_config.batch_size).collect::<Vec<_>>();
-            let mut batch = BatchRequest::new(self.l2_provider.client());
-            let mut pending = Vec::with_capacity(chunk.len());
+        anyhow::ensure!(self.rpc_config.batch_size > 0, "RPC_BATCH_SIZE must be greater than zero");
+        anyhow::ensure!(self.rpc_config.concurrency > 0, "RPC_CONCURRENCY must be greater than zero");
 
-            for block_number in chunk {
-                let block = batch.add_call::<_, Value>(
-                    "eth_getBlockByNumber",
-                    &(BlockNumberOrTag::Number(block_number), true),
-                )?;
-                let receipts = batch.add_call::<_, Value>(
-                    "eth_getBlockReceipts",
-                    &(BlockNumberOrTag::Number(block_number),),
-                )?;
-                pending.push((block_number, block, receipts));
-            }
+        let chunks = (start + 1..=end)
+            .collect::<Vec<_>>()
+            .chunks(self.rpc_config.batch_size)
+            .map(|chunk| chunk.to_vec())
+            .collect::<Vec<_>>();
 
-            batch.send().await?;
+        let results = stream::iter(chunks)
+            .map(|chunk| async move {
+                let mut batch = BatchRequest::new(self.l2_provider.client());
+                let mut pending = Vec::with_capacity(chunk.len());
 
-            for (block_number, block_response, receipts_response) in pending {
-                let block = block_response.await?;
-                let transactions = block
-                    .get("transactions")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| anyhow!("eth_getBlockByNumber returned no transactions for block {block_number}"))?;
-                let gas_used = block.get("gasUsed").ok_or_else(|| {
-                    anyhow!("eth_getBlockByNumber returned no gasUsed for block {block_number}")
-                })?;
-                let gas_used = parse_rpc_quantity(gas_used, "gasUsed")?;
-                let gas_used = u64::try_from(gas_used)
-                    .context("Block gasUsed exceeds the supported u64 range")?;
+                for block_number in chunk {
+                    let block = batch.add_call::<_, Value>(
+                        "eth_getBlockByNumber",
+                        &(BlockNumberOrTag::Number(block_number), true),
+                    )?;
+                    let receipts = batch.add_call::<_, Value>(
+                        "eth_getBlockReceipts",
+                        &(BlockNumberOrTag::Number(block_number),),
+                    )?;
+                    pending.push((block_number, block, receipts));
+                }
 
-                let (total_l1_fees, total_tx_fees) = match receipts_response.await {
-                    Ok(Value::Null) => {
-                        tracing::warn!(
-                            block_number,
-                            "eth_getBlockReceipts returned None; fee data will be zero"
-                        );
-                        (0, 0)
-                    }
-                    Ok(receipts) => match parse_receipt_fee_totals(&receipts) {
-                        Ok(fees) => fees,
+                batch.send().await?;
+
+                let mut block_data = Vec::with_capacity(pending.len());
+                for (block_number, block_response, receipts_response) in pending {
+                    let block = block_response.await?;
+                    let transactions = block
+                        .get("transactions")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| anyhow!("eth_getBlockByNumber returned no transactions for block {block_number}"))?;
+                    let gas_used = block.get("gasUsed").ok_or_else(|| {
+                        anyhow!("eth_getBlockByNumber returned no gasUsed for block {block_number}")
+                    })?;
+                    let gas_used = parse_rpc_quantity(gas_used, "gasUsed")?;
+                    let gas_used = u64::try_from(gas_used)
+                        .context("Block gasUsed exceeds the supported u64 range")?;
+
+                    let (total_l1_fees, total_tx_fees) = match receipts_response.await {
+                        Ok(Value::Null) => {
+                            tracing::warn!(
+                                block_number,
+                                "eth_getBlockReceipts returned None; fee data will be zero"
+                            );
+                            (0, 0)
+                        }
+                        Ok(receipts) => match parse_receipt_fee_totals(&receipts) {
+                            Ok(fees) => fees,
+                            Err(error) => {
+                                tracing::warn!(
+                                    block_number,
+                                    error = %error,
+                                    "Failed to parse eth_getBlockReceipts; fee data will be zero"
+                                );
+                                (0, 0)
+                            }
+                        },
                         Err(error) => {
                             tracing::warn!(
                                 block_number,
                                 error = %error,
-                                "Failed to parse eth_getBlockReceipts; fee data will be zero"
+                                "eth_getBlockReceipts failed; fee data will be zero"
                             );
                             (0, 0)
                         }
-                    },
-                    Err(error) => {
-                        tracing::warn!(
-                            block_number,
-                            error = %error,
-                            "eth_getBlockReceipts failed; fee data will be zero"
-                        );
-                        (0, 0)
-                    }
-                };
+                    };
 
-                block_data.push(BlockInfo {
-                    block_number,
-                    transaction_count: transactions.len() as u64,
-                    gas_used,
-                    total_l1_fees,
-                    total_tx_fees,
-                });
-            }
-        }
+                    block_data.push(BlockInfo {
+                        block_number,
+                        transaction_count: transactions.len() as u64,
+                        gas_used,
+                        total_l1_fees,
+                        total_tx_fees,
+                    });
+                }
 
-        Ok(block_data)
+                Ok::<_, anyhow::Error>(block_data)
+            })
+            .buffered(self.rpc_config.concurrency)
+            .collect::<Vec<_>>()
+            .await;
+
+        Ok(results.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
     }
 
     pub async fn get_l1_header(&self, block_number: BlockId) -> Result<Header> {
@@ -893,7 +924,7 @@ impl OPSuccinctDataFetcher {
         // Process blocks in batches of 10, but maintain original order
         let results = stream::iter(block_numbers)
             .map(|block_number| self.get_l1_header(block_number.into()))
-            .buffered(10)
+            .buffered(self.rpc_config.concurrency)
             .collect::<Vec<_>>()
             .await;
 
@@ -1229,6 +1260,7 @@ mod tests {
                 l2_node_rpc: format!("{base}/node").parse().unwrap(),
                 l1_beacon_rpc: None,
                 batch_size: DEFAULT_RPC_BATCH_SIZE,
+                concurrency: DEFAULT_RPC_CONCURRENCY,
             };
             let fetcher = OPSuccinctDataFetcher {
                 l1_provider: Arc::new(
