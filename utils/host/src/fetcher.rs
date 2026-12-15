@@ -1725,10 +1725,39 @@ mod tests {
                 "gasUsed": "0x4",
                 "effectiveGasPrice": "0x2",
                 "l1Fee": null
+            },
+            {
+                "gasUsed": "0x1",
+                "effectiveGasPrice": "0x4"
             }
         ]);
 
-        assert_eq!(parse_receipt_fee_totals(&receipts).unwrap(), (5, 19));
+        assert_eq!(parse_receipt_fee_totals(&receipts).unwrap(), (5, 23));
+    }
+
+    #[tokio::test]
+    async fn l2_block_data_range_keeps_block_when_receipt_batch_item_fails() {
+        let rpc = TestRpc::new(L1BlockSelectionConfig::default(), |path, request| {
+            assert_eq!(path, "/l2");
+            match request["method"].as_str().unwrap() {
+                "eth_getBlockByNumber" => {
+                    json!({ "result": { "transactions": [], "gasUsed": "0x10" } })
+                }
+                "eth_getBlockReceipts" => json!({
+                    "error": { "code": -32000, "message": "receipt data unavailable" }
+                }),
+                other => panic!("Unexpected L2 RPC method: {other}"),
+            }
+        })
+        .await;
+
+        let blocks = rpc.fetcher.get_l2_block_data_range(10, 11).await.unwrap();
+
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].block_number, 11);
+        assert_eq!(blocks[0].gas_used, 16);
+        assert_eq!(blocks[0].total_l1_fees, 0);
+        assert_eq!(blocks[0].total_tx_fees, 0);
     }
 
     #[test]
