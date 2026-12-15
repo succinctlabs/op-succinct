@@ -524,6 +524,11 @@ where
             )
         };
 
+        // Sort the prefetched block metadata once so each range can reuse a contiguous slice
+        // instead of rescanning the entire catch-up backlog for every request.
+        let mut all_block_infos = all_block_infos.into_values().collect::<Vec<_>>();
+        all_block_infos.sort_by_key(|block_info| block_info.block_number);
+
         if ranges_to_prove.is_empty() {
             warn!("No range proof requests inserted into the database.")
         } else {
@@ -537,14 +542,13 @@ where
                 ranges_to_prove
                     .into_iter()
                     .map(|range| {
-                        let mut block_data = all_block_infos
-                            .iter()
-                            .filter(|(block_number, _)| {
-                                **block_number > range.start && **block_number <= range.end
-                            })
-                            .map(|(_, block_info)| block_info.clone())
-                            .collect::<Vec<_>>();
-                        block_data.sort_by_key(|block_info| block_info.block_number);
+                        let start_index = all_block_infos.partition_point(|block_info| {
+                            block_info.block_number as i64 <= range.start
+                        });
+                        let end_index = all_block_infos.partition_point(|block_info| {
+                            block_info.block_number as i64 <= range.end
+                        });
+                        let block_data = all_block_infos[start_index..end_index].to_vec();
                         anyhow::ensure!(
                             block_data.len() as i64 == range.end - range.start,
                             "Missing prefetched block data for range ({}, {}]",
