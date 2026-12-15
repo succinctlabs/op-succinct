@@ -439,10 +439,7 @@ impl OPSuccinctDataFetcher {
             return Ok(Vec::new());
         }
 
-        anyhow::ensure!(
-            self.rpc_config.batch_size > 0,
-            "RPC_BATCH_SIZE must be greater than zero"
-        );
+        anyhow::ensure!(self.rpc_config.batch_size > 0, "RPC_BATCH_SIZE must be greater than zero");
         anyhow::ensure!(
             self.rpc_config.concurrency > 0,
             "RPC_CONCURRENCY must be greater than zero"
