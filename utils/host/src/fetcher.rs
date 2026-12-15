@@ -1340,6 +1340,36 @@ mod tests {
         json!({ "result": block })
     }
 
+    #[test]
+    fn rpc_limits_use_defaults_for_missing_invalid_and_zero_values() {
+        assert_eq!(parse_rpc_limit(None, DEFAULT_RPC_CONCURRENCY), DEFAULT_RPC_CONCURRENCY);
+        assert_eq!(parse_rpc_limit(Some("invalid"), DEFAULT_RPC_CONCURRENCY), DEFAULT_RPC_CONCURRENCY);
+        assert_eq!(parse_rpc_limit(Some("0"), DEFAULT_RPC_CONCURRENCY), DEFAULT_RPC_CONCURRENCY);
+        assert_eq!(parse_rpc_limit(Some("4"), DEFAULT_RPC_CONCURRENCY), 4);
+    }
+
+    #[tokio::test]
+    async fn l2_block_data_range_respects_configured_batch_size() {
+        let mut rpc = TestRpc::new(L1BlockSelectionConfig::default(), |path, request| {
+            assert_eq!(path, "/l2");
+            match request["method"].as_str().unwrap() {
+                "eth_getBlockByNumber" => {
+                    json!({ "result": { "transactions": [], "gasUsed": "0x10" } })
+                }
+                "eth_getBlockReceipts" => json!({ "result": [] }),
+                other => panic!("Unexpected L2 RPC method: {other}"),
+            }
+        })
+        .await;
+        rpc.fetcher.rpc_config.batch_size = 1;
+        rpc.fetcher.rpc_config.concurrency = 2;
+
+        let blocks = rpc.fetcher.get_l2_block_data_range(10, 12).await.unwrap();
+
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(rpc.calls.load(AtomicOrdering::Relaxed), 2);
+    }
+
     #[tokio::test]
     async fn l2_block_data_range_batches_block_and_receipt_calls() {
         let rpc = TestRpc::new(L1BlockSelectionConfig::default(), |path, request| {
