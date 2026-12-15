@@ -578,7 +578,7 @@ where
                             self.driver_config.fetcher.clone(),
                         )
                     })
-                    .buffered(10)
+                    .buffered(self.requester_config.rpc_concurrency)
                     .try_collect::<Vec<OPSuccinctRequest>>()
                     .await?
             };
