@@ -49,10 +49,8 @@ pub enum ValidityGauge {
     L2FinalizedBlock,
     #[strum(
         serialize = "succinct_l2_max_provable_block",
-        message = "Maximum L2 block the host is willing to anchor a proof against under the \
-                   current backend + L1 selection. Matches L2 finalized under default \
-                   Ethereum/EigenDA; reflects the L2 safe head at the configured L1 anchor under \
-                   non-default Ethereum/EigenDA."
+        message = "Highest provable L2 block. The default L1 selection uses the finalized L2 \
+                   block. Other selections use the L2 safe head at the selected L1 block."
     )]
     L2MaxProvableBlock,
     #[strum(
