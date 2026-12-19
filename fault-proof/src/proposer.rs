@@ -27,7 +27,9 @@ use op_succinct_host_utils::{
     network::{build_network_prover, determine_network_mode, get_network_signer},
     witness_generation::WitnessGenerator,
 };
-use op_succinct_proof_utils::{cluster_setup_keys, get_range_elf_embedded, is_cluster_mode};
+use op_succinct_proof_utils::{
+    cluster_setup_keys, get_range_elf_embedded, is_cluster_mode, DA_LAYER,
+};
 use op_succinct_signer_utils::SignerLock;
 use sp1_sdk::{Elf, HashableKey, Prover, ProvingKey, SP1ProofWithPublicValues, SP1Stdin};
 use tokio::{
@@ -92,7 +94,7 @@ pub enum TaskInfo {
 /// compatibility checks during hardfork transitions.
 #[derive(Clone, Debug)]
 pub struct ProposerIdentity {
-    /// Full version string with DA layer suffix (e.g., "3.4.1-eigenda")
+    /// Package version with the active DA layer as a suffix.
     pub version: String,
     /// Aggregation verification key hash
     pub aggregation_vkey: B256,
@@ -103,23 +105,13 @@ pub struct ProposerIdentity {
 }
 
 impl ProposerIdentity {
-    /// Returns the DA layer based on compile-time feature flags.
-    fn detect_da_layer() -> &'static str {
-        #[cfg(feature = "eigenda")]
-        return "eigenda";
-        #[cfg(not(feature = "eigenda"))]
-        return "ethereum";
-    }
-
     /// Creates a new ProposerIdentity from computed vkeys and rollup config hash.
     pub fn new(
         aggregation_vkey: B256,
         range_vkey_commitment: B256,
         rollup_config_hash: B256,
     ) -> Self {
-        let pkg_version = env!("CARGO_PKG_VERSION");
-        let da_layer = Self::detect_da_layer();
-        let version = format!("{}-{}", pkg_version, da_layer);
+        let version = format!("{}-{DA_LAYER}", env!("CARGO_PKG_VERSION"));
 
         Self { version, aggregation_vkey, range_vkey_commitment, rollup_config_hash }
     }

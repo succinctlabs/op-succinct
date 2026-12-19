@@ -1,3 +1,4 @@
+import base64
 import unittest
 from io import BytesIO
 from unittest.mock import patch
@@ -118,6 +119,36 @@ class UploadTests(unittest.TestCase):
 
 
 class ImageTests(unittest.TestCase):
+    @patch("image_digests.github")
+    def test_uses_the_tagged_image_order_including_retired_images(self, github):
+        def workflow(*names):
+            text = "".join("  images: ghcr.io/${{ github.repository }}/" + n + "\n" for n in names)
+            return {"content": base64.b64encode(text.encode()).decode()}
+
+        validity = [
+            "op-succinct",
+            "op-succinct-altda",
+            "op-succinct-agglayer",
+            "op-succinct-agglayer-altda",
+        ]
+        lite = ["lite-proposer", "lite-challenger"]
+        for extra in ([], ["retired-image"]):
+            github.side_effect = [workflow(*validity, *extra), workflow(*lite)]
+            self.assertEqual(digests.release_images(SHA), validity + extra + lite)
+            self.assertEqual(
+                [c.args[0] for c in github.call_args_list[-2:]],
+                [f"contents/{path}?ref={SHA}" for path in digests.WORKFLOWS],
+            )
+
+        for invalid, error in (
+            ([], "Missing release images"),
+            (lite + ["lite-proposer"], "duplicate image"),
+            (lite + ["../other"], "Invalid"),
+        ):
+            github.side_effect = [workflow(*validity), workflow(*invalid)]
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, error):
+                digests.release_images(SHA)
+
     def test_platforms_and_labels(self):
         name = "op-succinct-agglayer"
         config = {

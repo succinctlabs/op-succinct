@@ -58,26 +58,6 @@ impl WitnessData for DefaultWitnessData {
     }
 }
 
-#[derive(Clone, Debug, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct EigenDAWitnessData {
-    pub preimage_store: PreimageStore,
-    pub blob_data: BlobData,
-    // EigenDAWitness.
-    // See https://github.com/Layr-Labs/hokulea/blob/c99e17ec99574a237e10ca2ddb3110acefdb6ca6/crates/proof/src/eigenda_witness.rs#L69.
-    pub eigenda_data: Option<Vec<u8>>,
-}
-
-#[async_trait]
-impl WitnessData for EigenDAWitnessData {
-    fn from_parts(preimage_store: PreimageStore, blob_data: BlobData) -> Self {
-        Self { preimage_store, blob_data, eigenda_data: None }
-    }
-
-    fn into_parts(self) -> (PreimageStore, BlobData) {
-        (self.preimage_store, self.blob_data)
-    }
-}
-
 #[derive(
     Clone, Debug, Default, Serialize, Deserialize, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]
