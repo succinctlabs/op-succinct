@@ -411,18 +411,13 @@ vkeys:
     ETH_RANGE=$(echo "$ETH_OUTPUT" | grep "Range Verification Key Hash" | awk '{print $NF}')
     AGG_KEY=$(echo "$ETH_OUTPUT" | grep "Aggregation Verification Key Hash" | awk '{print $NF}')
 
-    # EigenDA
-    EIGEN_OUTPUT=$(RUST_LOG=error cargo run --release --bin config --features eigenda 2>&1)
-    EIGEN_RANGE=$(echo "$EIGEN_OUTPUT" | grep "Range Verification Key Hash" | awk '{print $NF}')
-    EIGEN_AGG=$(echo "$EIGEN_OUTPUT" | grep "Aggregation Verification Key Hash" | awk '{print $NF}')
-
     # AltDA
     ALTDA_OUTPUT=$(RUST_LOG=error cargo run --release --bin config --features altda 2>&1)
     ALTDA_RANGE=$(echo "$ALTDA_OUTPUT" | grep "Range Verification Key Hash" | awk '{print $NF}')
     ALTDA_AGG=$(echo "$ALTDA_OUTPUT" | grep "Aggregation Verification Key Hash" | awk '{print $NF}')
 
     # All DA modes must use the same aggregation key for the shared row below.
-    if [[ "$AGG_KEY" != "$EIGEN_AGG" || "$AGG_KEY" != "$ALTDA_AGG" ]]; then
+    if [[ "$AGG_KEY" != "$ALTDA_AGG" ]]; then
         echo "Aggregation verification keys differ across DA modes." >&2
         exit 1
     fi
@@ -432,7 +427,6 @@ vkeys:
     echo "| Program | Verification Key Hash |"
     echo "|--------|------------------------|"
     echo "| Ethereum DA Range Verification Key | **$ETH_RANGE** |"
-    echo "| EigenDA Range Verification Key | **$EIGEN_RANGE** |"
     echo "| AltDA Range Verification Key | **$ALTDA_RANGE** |"
     echo "| Aggregation Verification Key | **$AGG_KEY** |"
 
@@ -445,9 +439,6 @@ build-range-elfs:
 
     cd programs/range/ethereum
     ~/.sp1/bin/cargo-prove prove build --elf-name range-elf-embedded --docker --tag v6.10.0 --output-directory ../../../elf
-
-    cd ../eigenda
-    ~/.sp1/bin/cargo-prove prove build --elf-name eigenda-range-elf-embedded --docker --tag v6.10.0 --output-directory ../../../elf
 
     cd ../altda
     ~/.sp1/bin/cargo-prove prove build --elf-name altda-range-elf-embedded --docker --tag v6.10.0 --output-directory ../../../elf
@@ -486,23 +477,9 @@ fp-integration-tests target="integration" da="ethereum":
 fp-integration-tests-rpc target="integration" da="ethereum":
   cd fault-proof && cargo t --test {{target}} --release --features integration,{{da}} -- --test-threads=1 --nocapture
 
-# Run DA-specific host utility tests
-# da: ethereum, eigenda
+# Run host utility tests for ethereum or altda.
 da-integration-tests da="ethereum":
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    # EigenDA tests require SRS file - create symlink if needed
-    if [ "{{da}}" = "eigenda" ] && [ ! -e "utils/eigenda/host/resources" ]; then
-        if [ ! -d "resources" ]; then
-            echo "Error: resources/ directory not found. Run from workspace root."
-            exit 1
-        fi
-        ln -sf ../../../resources utils/eigenda/host/resources
-        echo "Created symlink: utils/eigenda/host/resources -> resources/"
-    fi
-
-    cargo t -p op-succinct-{{da}}-host-utils --features integration --release -- --test-threads=1 --nocapture
+    cargo t -p op-succinct-{{da}}-host-utils --release -- --test-threads=1 --nocapture
 
 forge-build *ARGS:
     #!/usr/bin/env bash

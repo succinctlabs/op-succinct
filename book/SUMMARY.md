@@ -20,7 +20,6 @@
     - [Testing Guide]()
   - [Upgrading OP Succinct](./validity/upgrade.md)
   - [Experimental Features](./validity/experimental/experimental.md)
-    - [EigenDA DA](./validity/experimental/eigenda.md)
 
 - [OP Succinct Lite (Fault Proofs)](./fault_proofs/intro.md)
   - [Architecture](./fault_proofs/fault_proof_architecture.md)
@@ -37,8 +36,6 @@
     - [Testing Guide](./fault_proofs/testing.md)
     - [Pre-Flight Validation](./fault_proofs/preflight.md)
     - [Best Practices](./fault_proofs/best_practices.md)
-  - [Experimental Features](./fault_proofs/experimental/experimental.md)
-    - [EigenDA DA](./fault_proofs/experimental/eigenda.md)
 
 - [Advanced](./advanced/intro.md)
   - [Prover Network Connection](./advanced/prover-network.md)
