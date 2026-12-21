@@ -31,38 +31,18 @@ use sp1_sdk::{
 
 pub mod execution;
 
-/// Get the range ELF depending on the feature flag.
+/// Get the range ELF for the active DA layer.
 pub fn get_range_elf_embedded() -> &'static [u8] {
-    cfg_if::cfg_if! {
-        if #[cfg(feature = "eigenda")] {
-            use op_succinct_elfs::EIGENDA_RANGE_ELF_EMBEDDED;
-
-            EIGENDA_RANGE_ELF_EMBEDDED
-        } else if #[cfg(feature = "altda")] {
-            use op_succinct_elfs::ALTDA_RANGE_ELF_EMBEDDED;
-
-            ALTDA_RANGE_ELF_EMBEDDED
-        } else {
-            use op_succinct_elfs::RANGE_ELF_EMBEDDED;
-
-            RANGE_ELF_EMBEDDED
-        }
-    }
+    RANGE_ELF_EMBEDDED
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(feature = "eigenda")] {
-        use op_succinct_eigenda_host_utils::host::EigenDAOPSuccinctHost;
-
-        /// Initialize the EigenDA host.
-        pub fn initialize_host(
-            fetcher: Arc<OPSuccinctDataFetcher>,
-        ) -> Arc<EigenDAOPSuccinctHost> {
-            tracing::info!("Initializing host with EigenDA");
-            Arc::new(EigenDAOPSuccinctHost::new(fetcher))
-        }
-    } else if #[cfg(feature = "altda")] {
+    if #[cfg(feature = "altda")] {
         use op_succinct_altda_host_utils::host::AltDAOPSuccinctHost;
+        use op_succinct_elfs::ALTDA_RANGE_ELF_EMBEDDED as RANGE_ELF_EMBEDDED;
+
+        /// DA layer used by the host and range program.
+        pub const DA_LAYER: &str = "altda";
 
         /// Initialize the AltDA host.
         pub fn initialize_host(
@@ -72,7 +52,11 @@ cfg_if::cfg_if! {
             Arc::new(AltDAOPSuccinctHost::new(fetcher))
         }
     } else {
+        use op_succinct_elfs::RANGE_ELF_EMBEDDED;
         use op_succinct_ethereum_host_utils::host::SingleChainOPSuccinctHost;
+
+        /// DA layer used by the host and range program.
+        pub const DA_LAYER: &str = "ethereum";
 
         /// Initialize the default (ETH-DA) host.
         pub fn initialize_host(

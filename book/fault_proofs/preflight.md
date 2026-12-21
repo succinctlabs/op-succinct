@@ -94,8 +94,8 @@ RUST_LOG=info cargo run --release --bin preflight
 ```
 
 ```admonish note
-For EigenDA rollups, compile with `--features eigenda` (for example,
-`RUST_LOG=info cargo run --release --features eigenda --bin preflight`).
+For AltDA, set `ALTDA_SERVER_URL` in your environment file.
+Add `--features altda` after `--bin preflight` and before the `--` separator if present.
 ```
 
 By default, this uses `.env.preflight`. To use a different environment file:

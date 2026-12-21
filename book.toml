@@ -14,10 +14,6 @@ git-repository-url = "https://github.com/succinctlabs/op-succinct"
 additional-js = ["book/mermaid/mermaid.min.js", "book/mermaid/mermaid-init.js"]
 additional-css = ["./mdbook-admonish.css"]
 
-[output.html.redirect]
-"/validity/experimental/eigenda.html" = "../data-availability/eigenda.html"
-"/fault_proofs/experimental/eigenda.html" = "../data-availability/eigenda.html"
-
 [preprocessor.template]
 before = ["links"]
 
