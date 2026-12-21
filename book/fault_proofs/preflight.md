@@ -1,41 +1,55 @@
 # Pre-Flight Validation
 
-**Proving will break if parameters are incorrect.** After deploying contracts, run this script to verify the contract configuration before the mainnet upgrade.
+After you deploy the contracts, run `preflight` to check the game configuration before the mainnet upgrade.
 
 ## What Does Pre-Flight Validate?
 
-Catches configuration issues before production by testing the complete proof generation and submission pipeline end-to-end. The game creation and proof submission is simulated on a forked L1 network.
+`preflight` checks that the deployed game accepts a proof for the 10 L2 blocks after the anchor.
+It creates the game and submits the proof only on a local Anvil fork of L1.
+
+**Proof requests can incur charges.** Each run requests new range and aggregation proofs from the Succinct Prover Network before Anvil starts.
 
 ## Prerequisites
 
-- Deployed `DisputeGameFactory` contract
-- L1/L2 RPC access
-- SP1 network prover access
+- A deployed `AnchorStateRegistry` and a game implementation registered in `DisputeGameFactory`
+- Anvil on your `PATH`
+- L1 and L2 RPC endpoints with access to historical state
+- An op-node with [SafeDB enabled](./best_practices.md#safedb-configuration). The preflight check disables the timestamp fallback.
+- Succinct Prover Network access
 
 ## Required Environment Variables
 
 Create a `.env.preflight` file in the **repository root** with the following variables.
 
-> **Note:** Using `.env.preflight` avoids conflicts with existing `.env` files from deployments or other operations. You can specify a different file with `--env-file` if needed.
-
 ### Contract Configuration
 ```bash
+# Address of the game's AnchorStateRegistry on L1
+ANCHOR_STATE_REGISTRY_ADDRESS=
+
 # Address of the DisputeGameFactory contract on L1
 FACTORY_ADDRESS=
 
-# Game type identifier for OPSuccinctFaultDisputeGames
-# This must match the game type registered in the factory
+# Use the game type registered in the factory.
 GAME_TYPE=42
 
-# Optional: block number where DisputeGameFactory.setImplementation was called.
-# Set when you want to bypass on-chain log discovery (e.g., restrictive RPC rate limits).
+# To skip the log search, set the L1 block where the factory last set this game's implementation.
 # SET_IMPL_BLOCK=<L1_BLOCK_NUMBER>
+
+# Reduce the search range if your RPC provider limits log queries.
+# CHUNK_SIZE=100000
 ```
+
+By default, `preflight` finds the latest `ImplementationSet` event for `GAME_TYPE`.
+It uses the next L1 block as both the proof's L1 head and the Anvil fork block.
+Wait until the finalized L1 block number is greater than the fork block number.
+
+The script reads the current L2 anchor block from `AnchorStateRegistry.getAnchorRoot()` on L1.
+Check that the anchor at the fork block matches the current anchor.
+The L1 data at that block must cover all 10 L2 blocks after the anchor.
 
 ### Signing Configuration
 ```bash
-# L1 private key used to create and prove the dispute game on the forked Anvil chain
-# This must be a whitelisted address in the OPSuccinctFaultDisputeGame contract
+# The signer must have permission to propose and enough ETH for the bond and gas at the fork block.
 PRIVATE_KEY=0x...
 ```
 
@@ -44,13 +58,13 @@ PRIVATE_KEY=0x...
 # L1 RPC endpoint (used for Anvil fork during validation)
 L1_RPC=<YOUR_L1_RPC>
 
-# L1 beacon chain RPC endpoint (needed when validating blocks with blob/EIP-4844 data)
+# The host requires an L1 beacon endpoint even for ranges without blobs.
 L1_BEACON_RPC=<YOUR_L1_BEACON_RPC>
 
 # L2 RPC endpoint
 L2_RPC=<YOUR_L2_RPC>
 
-# L2 node RPC endpoint (often same as L2_RPC)
+# op-node RPC endpoint with optimism_outputAtBlock and optimism_safeHeadAtL1Block
 L2_NODE_RPC=<YOUR_L2_NODE_RPC>
 ```
 
@@ -85,9 +99,11 @@ AGG_PROOF_STRATEGY=auction
 NETWORK_PRIVATE_KEY=0x...
 ```
 
+If your endpoint requires [mutual TLS](../advanced/prover-network.md#mutual-tls-client-authentication), set both `NETWORK_MTLS_CERT_PATH` and `NETWORK_MTLS_KEY_PATH`.
+
 ## Running Pre-Flight Validation
 
-Run the preflight script from the **repository root**:
+Run the script from the **repository root**.
 
 ```bash
 RUST_LOG=info cargo run --release --bin preflight
@@ -98,21 +114,16 @@ For AltDA, set `ALTDA_SERVER_URL` in your environment file.
 Add `--features altda` after `--bin preflight` and before the `--` separator if present.
 ```
 
-By default, this uses `.env.preflight`. To use a different environment file:
+The script reads `.env.preflight` by default. Use `--env-file` to select a different file.
 
 ```bash
 RUST_LOG=info cargo run --release --bin preflight -- --env-file .env.custom
 ```
 
-The script will:
-1. Fetch the anchor L2 block number from the factory
-2. Generate a range proof for the game
-3. Generate an aggregation proof for the game
-4. Fork L1 at a finalized block using Anvil
-5. Create a game at 10 blocks after the anchor
-6. Prove the game with the aggregation proof
-7. Verify the game has been validated with the aggregation proof
+Look for `Successfully completed preflight check` in the log.
+The script prints this message after the game reports `UnchallengedAndValidProofProvided`.
 
-Generated proofs are saved to:
+The script saves both proofs before it checks the game.
+
 - `data/{CHAIN_ID}/proofs/range/{L2_START_BLOCK}-{L2_END_BLOCK}.bin`
 - `data/{CHAIN_ID}/proofs/agg/agg.bin`

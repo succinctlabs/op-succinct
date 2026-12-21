@@ -24,9 +24,9 @@ use sp1_cluster_utils::{
 use sp1_prover_types::Artifact;
 use sp1_sdk::{
     blocking::{CpuProver, Prover as BlockingProver},
-    network::proto::types::ProofMode,
-    Elf, ProvingKey, SP1ProofMode, SP1ProofWithPublicValues, SP1ProvingKey, SP1Stdin,
-    SP1VerifyingKey,
+    network::{proto::types::ProofMode, FulfillmentStrategy},
+    Elf, NetworkProver, ProveRequest, Prover, ProvingKey, SP1ProofMode, SP1ProofWithPublicValues,
+    SP1ProvingKey, SP1Stdin, SP1VerifyingKey,
 };
 
 pub mod execution;
@@ -66,6 +66,33 @@ cfg_if::cfg_if! {
             Arc::new(SingleChainOPSuccinctHost::new(fetcher))
         }
     }
+}
+
+/// Request a compressed range proof and return its verification key for aggregation.
+pub async fn network_range_proof(
+    prover: &NetworkProver,
+    strategy: FulfillmentStrategy,
+    stdin: SP1Stdin,
+) -> Result<(SP1ProofWithPublicValues, SP1VerifyingKey)> {
+    let pk = prover.setup(Elf::Static(get_range_elf_embedded())).await?;
+    let proof = prover
+        .prove(&pk, stdin)
+        .compressed()
+        .strategy(strategy)
+        .await
+        .context("range proof failed")?;
+    Ok((proof, pk.verifying_key().clone()))
+}
+
+/// Request an aggregation proof using the SP1 SDK's network defaults.
+pub async fn network_agg_proof(
+    prover: &NetworkProver,
+    strategy: FulfillmentStrategy,
+    mode: SP1ProofMode,
+    stdin: SP1Stdin,
+) -> Result<SP1ProofWithPublicValues> {
+    let pk = prover.setup(Elf::Static(AGGREGATION_ELF)).await?;
+    prover.prove(&pk, stdin).mode(mode).strategy(strategy).await.context("aggregation proof failed")
 }
 
 /// Returns true if `SP1_PROVER` is set to `"cluster"` (self-hosted cluster mode).
