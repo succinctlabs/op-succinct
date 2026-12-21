@@ -10,7 +10,9 @@ use op_succinct_elfs::AGGREGATION_ELF;
 use op_succinct_host_utils::{
     fetcher::OPSuccinctDataFetcher,
     get_agg_proof_stdin,
-    network::{build_network_prover_from_env, parse_fulfillment_strategy},
+    network::{
+        aggregation_mode_from_env, build_network_prover_from_env, parse_fulfillment_strategy,
+    },
     proof_cache::{get_range_proof_dir, save_agg_proof},
 };
 use op_succinct_proof_utils::{
@@ -119,10 +121,13 @@ async fn main() -> Result<()> {
 
     dotenv::from_filename(args.env_file).ok();
 
+    let cluster = is_cluster_mode();
+    let network_proof_mode =
+        (args.prove && !cluster).then(aggregation_mode_from_env).transpose()?;
     let fetcher = OPSuccinctDataFetcher::new_with_rollup_config().await?;
     let chain_id = fetcher.get_l2_chain_id().await?;
 
-    if is_cluster_mode() {
+    if cluster {
         let (_range_pk, vkey, _agg_pk, agg_vk) = cluster_setup_keys().await?;
 
         println!("Aggregate ELF Verification Key: {:?}", agg_vk.bytes32());
@@ -169,19 +174,11 @@ async fn main() -> Result<()> {
             build_agg_stdin(chain_id, &fetcher, proof_names.clone(), &range_vkey, args.prover)
                 .await?;
 
-        if args.prove {
+        if let Some(agg_proof_mode) = network_proof_mode {
             let agg_proof_strategy = parse_fulfillment_strategy(
                 env::var("AGG_PROOF_STRATEGY").unwrap_or_else(|_| "reserved".to_string()),
             )?;
             let prover = build_network_prover_from_env(agg_proof_strategy).await?;
-            let agg_proof_mode = match env::var("AGG_PROOF_MODE")
-                .unwrap_or_else(|_| "plonk".to_string())
-                .to_lowercase()
-                .as_str()
-            {
-                "groth16" => SP1ProofMode::Groth16,
-                _ => SP1ProofMode::Plonk,
-            };
             let proof =
                 network_agg_proof(&prover, agg_proof_strategy, agg_proof_mode, stdin).await?;
 

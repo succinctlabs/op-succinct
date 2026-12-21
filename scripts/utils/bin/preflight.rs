@@ -18,14 +18,14 @@ use op_succinct_host_utils::{
     get_agg_proof_stdin,
     host::OPSuccinctHost,
     network::{
-        build_network_prover, determine_network_mode, get_network_signer,
-        parse_fulfillment_strategy,
+        aggregation_mode_from_env, build_network_prover, determine_network_mode,
+        get_network_signer, parse_fulfillment_strategy,
     },
     proof_cache::{save_agg_proof, save_range_proof},
     witness_generation::WitnessGenerator,
 };
 use op_succinct_proof_utils::{initialize_host, network_agg_proof, network_range_proof};
-use sp1_sdk::{utils, SP1ProofMode};
+use sp1_sdk::utils;
 use tracing::info;
 
 #[derive(Parser, Debug)]
@@ -81,15 +81,6 @@ fn fork_block_number(implementation: u64, finalized: u64) -> Result<u64> {
     Ok(fork)
 }
 
-fn aggregation_mode(value: Option<&str>) -> Result<SP1ProofMode> {
-    let mode = value.filter(|s| !s.trim().is_empty()).unwrap_or("plonk");
-    match mode.to_ascii_lowercase().as_str() {
-        "groth16" => Ok(SP1ProofMode::Groth16),
-        "plonk" => Ok(SP1ProofMode::Plonk),
-        _ => bail!("Invalid AGG_PROOF_MODE '{mode}'. Expected 'plonk' or 'groth16'"),
-    }
-}
-
 /// Prove one range and aggregate it for the account that calls prove on the fork.
 async fn prove_game(
     fetcher: Arc<OPSuccinctDataFetcher>,
@@ -101,7 +92,7 @@ async fn prove_game(
     // Validate both requests before submitting a paid range proof.
     let range_strategy = parse_fulfillment_strategy(env::var("RANGE_PROOF_STRATEGY")?)?;
     let agg_strategy = parse_fulfillment_strategy(env::var("AGG_PROOF_STRATEGY")?)?;
-    let mode = aggregation_mode(env::var("AGG_PROOF_MODE").ok().as_deref())?;
+    let mode = aggregation_mode_from_env()?;
     let network = determine_network_mode(range_strategy, agg_strategy)?;
     let kms = env::var("USE_KMS_REQUESTER")
         .unwrap_or_else(|_| "false".to_string())
@@ -231,15 +222,5 @@ mod tests {
         assert!(fork_block_number(100, 101).is_err());
         assert!(fork_block_number(100, 99).is_err());
         assert!(fork_block_number(u64::MAX, u64::MAX).is_err());
-    }
-
-    #[test]
-    fn only_onchain_proof_modes_are_valid_for_preflight() {
-        for value in [None, Some(""), Some("  "), Some("PLONK")] {
-            assert!(matches!(aggregation_mode(value), Ok(SP1ProofMode::Plonk)));
-        }
-        assert!(matches!(aggregation_mode(Some("Groth16")), Ok(SP1ProofMode::Groth16)));
-        assert!(aggregation_mode(Some("compressed")).is_err());
-        assert!(aggregation_mode(Some("plonkk")).is_err());
     }
 }
