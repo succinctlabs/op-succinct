@@ -1,5 +1,6 @@
-"""Verify the eight GHCR images and publish their digests on the matching release."""
+"""Verify the GHCR images and publish their digests on the matching release."""
 
+import base64
 import hashlib
 import json
 import os
@@ -9,17 +10,15 @@ from urllib.request import Request, urlopen
 
 REPO = "succinctlabs/op-succinct"
 ASSET = "image-digests.json"
-IMAGES = (
+REQUIRED_IMAGES = {
     "op-succinct",
     "op-succinct-altda",
-    "op-succinct-eigenda",
     "op-succinct-agglayer",
     "op-succinct-agglayer-altda",
     "lite-proposer",
-    "lite-proposer-eigenda",
     "lite-challenger",
-)
-WORKFLOWS = {".github/workflows/docker-build.yml", ".github/workflows/docker-build-lite.yml"}
+}
+WORKFLOWS = (".github/workflows/docker-build.yml", ".github/workflows/docker-build-lite.yml")
 PROVENANCE = "https://slsa.dev/provenance/v1"
 ACCEPT = (
     "application/vnd.oci.image.index.v1+json, "
@@ -152,9 +151,30 @@ def inspect_image(name, tag, commit, get):
     }
 
 
+def release_images(commit):
+    # This script runs on main for both release lines. Older tags built more images.
+    # Read only literal image names, in manifest order, without running code from the tag.
+    names = []
+    prefix = "images: ghcr.io/${{ github.repository }}/"
+    for workflow in WORKFLOWS:
+        file = github(f"contents/{workflow}?ref={commit}")
+        for line in base64.b64decode(file["content"]).decode().splitlines():
+            line = line.strip()
+            if not line.startswith("images:"):
+                continue
+            name = line.removeprefix(prefix)
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or name in names:
+                raise ValueError(f"Invalid or duplicate image in {workflow} at {commit}: {line}")
+            names.append(name)
+    missing = REQUIRED_IMAGES.difference(names)
+    if missing:
+        raise ValueError(f"Missing release images at {commit}: {sorted(missing)}")
+    return names
+
+
 def build_manifest(tag, commit):
     images = []
-    for name in IMAGES:
+    for name in release_images(commit):
         print(f"Checking {name}:{tag}", flush=True)
         images.append(inspect_image(name, tag, commit, registry(name, tag)))
     document = {"tag": tag, "commit": commit, "images": images}
@@ -191,7 +211,7 @@ def publish(tag, *, manual=False):
         and run["event"] == "push"
         and run["conclusion"] == "success"
     }
-    missing = WORKFLOWS - completed
+    missing = set(WORKFLOWS) - completed
     if missing:
         return pending(f"No successful tag build yet for {tag}: {sorted(missing)}")
 
