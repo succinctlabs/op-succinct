@@ -15,11 +15,12 @@ use op_succinct_host_utils::{
 };
 use op_succinct_proof_utils::{
     cluster_agg_proof, cluster_setup_keys, get_range_elf_embedded, is_cluster_mode,
+    network_agg_proof,
 };
 use sp1_sdk::{
     blocking::{self, Prover as BlockingProver},
-    utils, Elf, HashableKey, ProveRequest, Prover, ProvingKey, SP1Proof, SP1ProofMode,
-    SP1ProofWithPublicValues, SP1Stdin, SP1VerifyingKey,
+    utils, Elf, HashableKey, ProvingKey, SP1Proof, SP1ProofMode, SP1ProofWithPublicValues,
+    SP1Stdin, SP1VerifyingKey,
 };
 use std::env;
 
@@ -173,7 +174,6 @@ async fn main() -> Result<()> {
                 env::var("AGG_PROOF_STRATEGY").unwrap_or_else(|_| "reserved".to_string()),
             )?;
             let prover = build_network_prover_from_env(agg_proof_strategy).await?;
-            let agg_pk = prover.setup(Elf::Static(AGGREGATION_ELF)).await?;
             let agg_proof_mode = match env::var("AGG_PROOF_MODE")
                 .unwrap_or_else(|_| "plonk".to_string())
                 .to_lowercase()
@@ -182,12 +182,8 @@ async fn main() -> Result<()> {
                 "groth16" => SP1ProofMode::Groth16,
                 _ => SP1ProofMode::Plonk,
             };
-            let proof = prover
-                .prove(&agg_pk, stdin)
-                .mode(agg_proof_mode)
-                .strategy(agg_proof_strategy)
-                .await
-                .expect("proving failed");
+            let proof =
+                network_agg_proof(&prover, agg_proof_strategy, agg_proof_mode, stdin).await?;
 
             let proof_name = proof_names.join("_");
             let path = save_agg_proof(chain_id, &proof_name, &proof)?;
