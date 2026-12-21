@@ -43,8 +43,6 @@ cfg_if::cfg_if! {
 
         /// DA layer used by the host and range program.
         pub const DA_LAYER: &str = "altda";
-        /// File name of the embedded range ELF.
-        pub const RANGE_ELF_NAME: &str = "altda-range-elf-embedded";
 
         /// Initialize the AltDA host.
         pub fn initialize_host(
@@ -59,8 +57,6 @@ cfg_if::cfg_if! {
 
         /// DA layer used by the host and range program.
         pub const DA_LAYER: &str = "ethereum";
-        /// File name of the embedded range ELF.
-        pub const RANGE_ELF_NAME: &str = "range-elf-embedded";
 
         /// Initialize the default (ETH-DA) host.
         pub fn initialize_host(

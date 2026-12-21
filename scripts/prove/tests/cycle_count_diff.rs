@@ -3,6 +3,7 @@ use std::{fmt::Write as _, fs::File, sync::Arc};
 use alloy_primitives::B256;
 use anyhow::{ensure, Context, Result};
 use common::{post_to_github_pr, DEFAULT_RANGE};
+use op_succinct_elfs::ALTDA_RANGE_ELF_EMBEDDED;
 use op_succinct_host_utils::{
     block_range::get_rolling_block_range,
     fetcher::OPSuccinctDataFetcher,
@@ -10,14 +11,20 @@ use op_succinct_host_utils::{
     stats::{ExecutionStats, MarkdownExecutionStats},
     witness_generation::WitnessGenerator,
 };
-use op_succinct_proof_utils::{initialize_host, RANGE_ELF_NAME};
+use op_succinct_proof_utils::{get_range_elf_embedded, initialize_host};
 use op_succinct_prove::execute_multi;
 
 mod common;
 
 fn create_diff_report(base: &ExecutionStats, current: &ExecutionStats) -> String {
+    // Sysgo copies this driver into the base checkout, so use APIs shared by both revisions.
+    let elf_name = if get_range_elf_embedded() == ALTDA_RANGE_ELF_EMBEDDED {
+        "altda-range-elf-embedded"
+    } else {
+        "range-elf-embedded"
+    };
     let mut report = String::new();
-    writeln!(report, "## Performance Comparison (ELF: {RANGE_ELF_NAME})\n").unwrap();
+    writeln!(report, "## Performance Comparison (ELF: {elf_name})\n").unwrap();
     writeln!(report, "Range {}~{}\n", base.batch_start, base.batch_end).unwrap();
     writeln!(
         report,
