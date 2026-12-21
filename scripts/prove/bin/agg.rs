@@ -32,11 +32,11 @@ struct Args {
     proofs: Vec<String>,
 
     /// Prove flag.
-    #[arg(short, long)]
+    #[arg(long)]
     prove: bool,
 
     /// Prover address.
-    #[arg(short, long)]
+    #[arg(long)]
     prover: Address,
 
     /// Env file path.
