@@ -25,7 +25,7 @@ edition = "2021"
 authors = ["ratankaliani", "zachobront", "fakedev9999", "yuwen01"]
 homepage = "https://succinctlabs.github.io/op-succinct/"
 repository = "https://github.com/succinctlabs/op-succinct"
-version = "4.11.0"
+version = "5.0.0"
 
 [workspace.dependencies]
 # general
