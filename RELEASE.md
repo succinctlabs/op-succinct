@@ -91,7 +91,7 @@ The [Release image digests](.github/workflows/release-image-digests.yml) workflo
 attaches `image-digests.json` once the release is public and both Docker tag builds succeed.
 It checks the images listed in the Docker workflows at the tagged commit.
 This preserves the original image list when you retry an older release.
-Both v4 Agglayer images also require ARM64.
+For v4 and v5, both Agglayer images also require ARM64.
 To pin an image, use the file's `repository` and `digest` as `repository@sha256:...`.
 
 If a Docker job fails, rerun it on the original tag push. To retry only the attachment,

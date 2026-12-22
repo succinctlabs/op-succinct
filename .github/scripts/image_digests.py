@@ -104,7 +104,7 @@ def arm64_provenance(manifests, subject, commit, get):
 def inspect_image(name, tag, commit, get):
     index, digest = get("manifests", tag)
     expected = ["amd64"]
-    if tag.startswith("v4.") and name.startswith("op-succinct-agglayer"):
+    if tag.startswith(("v4.", "v5.")) and name.startswith("op-succinct-agglayer"):
         expected.append("arm64")
 
     platforms = []
@@ -152,7 +152,7 @@ def inspect_image(name, tag, commit, get):
 
 
 def release_images(commit):
-    # This script runs on main for both release lines. Older tags built more images.
+    # This script runs on main for all release lines. Older tags built more images.
     # Read only literal image names, in manifest order, without running code from the tag.
     names = []
     prefix = "images: ghcr.io/${{ github.repository }}/"
@@ -182,7 +182,7 @@ def build_manifest(tag, commit):
 
 
 def publish(tag, *, manual=False):
-    if not re.fullmatch(r"v[34]\.\d+\.\d+(-rc\.\d+)?", tag, re.ASCII):
+    if not re.fullmatch(r"v[345]\.\d+\.\d+(-rc\.\d+)?", tag, re.ASCII):
         raise ValueError(f"Unsupported release tag {tag!r}")
 
     # Publication and the two tag builds can finish in any order.
