@@ -68,7 +68,7 @@ git push origin vX.Y.Z
 2. Click "Draft a new release"
 3. Select the tag `vX.Y.Z`
 4. Click "Generate release notes" for auto-generated changelog
-5. From the release commit, run `just vkeys` and copy the Markdown table with the Ethereum, EigenDA and AltDA range keys and the shared aggregation key into the release notes.
+5. Run `just vkeys` from the release commit. Copy the Markdown table into the release notes. It lists the Ethereum DA and AltDA range keys and the shared aggregation key.
 6. Review and publish release
 
 ## What Gets Published
@@ -78,20 +78,20 @@ When a tag is pushed:
 **Validity Mode (OP Succinct)**:
 - `ghcr.io/succinctlabs/op-succinct/op-succinct:vX.Y.Z`
 - `ghcr.io/succinctlabs/op-succinct/op-succinct-altda:vX.Y.Z`
-- `ghcr.io/succinctlabs/op-succinct/op-succinct-eigenda:vX.Y.Z`
 - `ghcr.io/succinctlabs/op-succinct/op-succinct-agglayer:vX.Y.Z`
 - `ghcr.io/succinctlabs/op-succinct/op-succinct-agglayer-altda:vX.Y.Z`
 
 **Fault Proof Mode (OP Succinct Lite)**:
 - `ghcr.io/succinctlabs/op-succinct/lite-proposer:vX.Y.Z`
-- `ghcr.io/succinctlabs/op-succinct/lite-proposer-eigenda:vX.Y.Z`
 - `ghcr.io/succinctlabs/op-succinct/lite-challenger:vX.Y.Z`
 
 ### Image digests
 
 The [Release image digests](.github/workflows/release-image-digests.yml) workflow
 attaches `image-digests.json` once the release is public and both Docker tag builds succeed.
-It checks all eight images against the tagged commit. Both v4 Agglayer images also require ARM64.
+It checks the images listed in the Docker workflows at the tagged commit.
+This preserves the original image list when you retry an older release.
+For v4 and v5, both Agglayer images also require ARM64.
 To pin an image, use the file's `repository` and `digest` as `repository@sha256:...`.
 
 If a Docker job fails, rerun it on the original tag push. To retry only the attachment,

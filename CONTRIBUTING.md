@@ -25,7 +25,7 @@ At this time, we will not be accepting contributions that only fix spelling or g
 
 ## Backporting Changes
 
-OP Succinct maintains multiple release lines (e.g., `main` for v4.x development, `release/v3.x` for v3.x maintenance). When a fix or non-breaking feature should be applied to a maintenance branch, it needs to be backported.
+Develop new releases on `main`. Backport applicable fixes and non-breaking features to `release/v3.x`.
 
 ### How to Backport
 
@@ -47,7 +47,7 @@ OP Succinct maintains multiple release lines (e.g., `main` for v4.x development,
 | Decision | When |
 |----------|------|
 | Backport | Bug fixes, non-breaking features, dependency upgrades (e.g., SP1 bumps) that should also be in v3.x |
-| Skip | Breaking changes, features that depend on v4.x-only code, changes not applicable to v3.x |
+| Skip | Breaking changes, features that depend on code available only on `main`, changes not applicable to v3.x |
 
 *Adapted from the [Reth contributing guide](https://github.com/paradigmxyz/reth/blob/main/CONTRIBUTING.md).*  
 

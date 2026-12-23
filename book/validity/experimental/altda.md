@@ -8,7 +8,7 @@ This feature is under active development. Breaking changes to configuration and 
 
 ## Overview
 
-OP Succinct supports OP Stack chains that use the [alt-DA spec](https://specs.optimism.io/experimental/alt-da.html) with a generic op-alt-da server. EigenDA has a separate integration and setup guide.
+OP Succinct supports OP Stack chains that use the [alt-DA spec](https://specs.optimism.io/experimental/alt-da.html) with a generic op-alt-da server.
 This page covers the generic-server case. The most common deployment pattern is a **validium**: an L2 that posts batch data to an off-chain DA layer and only commitments to L1. The underlying transport does not require that trust model. In this codebase the feature is named `altda`; this page uses "AltDA" to refer to the implementation ("Alt-DA Server" in the page title is the OP Stack spec terminology).
 
 In AltDA mode, chain-layer responsibilities (derivation, validity proving, on-chain settlement) are handled by op-succinct. The data availability layer (the alt-DA server that stores batch data and serves it by commitment) is operated separately and is out of scope for this repository.
@@ -142,7 +142,7 @@ The AltDA range ELF (`altda-range-elf-embedded`) is embedded into the proposer b
 just build-range-elfs
 ```
 
-This recipe rebuilds all DA-variant range ELFs (Ethereum, EigenDA, AltDA).
+This recipe rebuilds the Ethereum DA and AltDA range ELFs.
 
 ## Limitations
 

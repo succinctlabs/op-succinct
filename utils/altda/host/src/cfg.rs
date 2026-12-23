@@ -1,8 +1,7 @@
 //! Configuration types for the AltDA host.
 //!
 //! Contains the [`AltDAChainHost`] configuration struct, [`AltDAExtendedHintType`] hint type
-//! wrapper, and [`AltDAChainProviders`] provider set. Follows the pattern established by
-//! `SingleChainHostWithEigenDA` (hokulea-host).
+//! wrapper, and [`AltDAChainProviders`] provider set.
 
 use std::{sync::Arc, time::Duration};
 
@@ -19,7 +18,7 @@ use op_succinct_host_utils::host::PreimageServerStarter;
 use serde::Serialize;
 use tokio::task::{self, JoinHandle};
 
-use crate::handler::AltDAHintHandler;
+use crate::handler::{AltDAHintHandler, BatchCache};
 
 /// Extended hint type that wraps kona's [`HintType`] and adds the `AltDACommitment` variant.
 ///
@@ -74,6 +73,11 @@ pub struct AltDAChainHost {
     /// `GET {altda_server_url}/get/0x{hex(encoded_commitment)}`
     #[clap(long, env = "ALTDA_SERVER_URL")]
     pub altda_server_url: Option<String>,
+
+    /// Share verified batches across online witnesses without serializing runtime state.
+    #[arg(skip)]
+    #[serde(skip)]
+    pub batch_cache: BatchCache,
 }
 
 impl AltDAChainHost {
