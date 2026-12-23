@@ -43,4 +43,6 @@ jobs:
         uses: extractions/setup-just@v3
 
       - name: Run cost estimator against local Sysgo
+        env:
+          GOPROXY: https://proxy.golang.org|direct
         run: RUST_LOG=info just cost-estimator-test
