@@ -17,8 +17,6 @@
     - [Proposer Configuration](./validity/proposer.md)
     - [Proposer Lifecycle](./validity/proposer-lifecycle.md)
   - [Upgrading OP Succinct](./validity/upgrade.md)
-  - [Data Availability](./validity/data-availability/intro.md)
-    - [EigenDA](./validity/data-availability/eigenda.md)
   - [Experimental Features](./validity/experimental/experimental.md)
     - [Alt-DA Server](./validity/experimental/altda.md)
 
@@ -38,8 +36,6 @@
     - [Testing Guide](./fault_proofs/testing.md)
     - [Pre-Flight Validation](./fault_proofs/preflight.md)
     - [Best Practices](./fault_proofs/best_practices.md)
-  - [Data Availability](./fault_proofs/data-availability/intro.md)
-    - [EigenDA](./fault_proofs/data-availability/eigenda.md)
   - [Experimental Features](./fault_proofs/experimental/experimental.md)
 
 - [Migration from Optimistic](./migration.md)

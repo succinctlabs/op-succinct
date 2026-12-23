@@ -2,11 +2,6 @@
 
 This guide provides the fastest path to try out OP Succinct fault dispute games by deploying contracts and running a proposer to create games.
 
-```admonish note
-For EigenDA, configure the additional environment variables in the
-[EigenDA setup guide](./data-availability/eigenda.md).
-```
-
 ## Prerequisites
 
 - [Foundry](https://book.getfoundry.sh/getting-started/installation)
@@ -14,7 +9,7 @@ For EigenDA, configure the additional environment variables in the
 - [just](https://github.com/casey/just)
 - L1 and L2 archive node RPC endpoints
   - L2 node should be configured with SafeDB enabled.
-  - See [SafeDB Configuration](./best_practices.md#safe-db-configuration) for more details.
+  - See [SafeDB Configuration](./best_practices.md#safedb-configuration) for more details.
 - ETH on L1 for:
   - Contract deployment
   - Game bonds (configurable in factory)

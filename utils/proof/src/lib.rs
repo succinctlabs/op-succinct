@@ -24,45 +24,25 @@ use sp1_cluster_utils::{
 use sp1_prover_types::Artifact;
 use sp1_sdk::{
     blocking::{CpuProver, Prover as BlockingProver},
-    network::proto::types::ProofMode,
-    Elf, ProvingKey, SP1ProofMode, SP1ProofWithPublicValues, SP1ProvingKey, SP1Stdin,
-    SP1VerifyingKey,
+    network::{proto::types::ProofMode, FulfillmentStrategy},
+    Elf, NetworkProver, ProveRequest, Prover, ProvingKey, SP1ProofMode, SP1ProofWithPublicValues,
+    SP1ProvingKey, SP1Stdin, SP1VerifyingKey,
 };
 
 pub mod execution;
 
-/// Get the range ELF depending on the feature flag.
+/// Get the range ELF for the active DA layer.
 pub fn get_range_elf_embedded() -> &'static [u8] {
-    cfg_if::cfg_if! {
-        if #[cfg(feature = "eigenda")] {
-            use op_succinct_elfs::EIGENDA_RANGE_ELF_EMBEDDED;
-
-            EIGENDA_RANGE_ELF_EMBEDDED
-        } else if #[cfg(feature = "altda")] {
-            use op_succinct_elfs::ALTDA_RANGE_ELF_EMBEDDED;
-
-            ALTDA_RANGE_ELF_EMBEDDED
-        } else {
-            use op_succinct_elfs::RANGE_ELF_EMBEDDED;
-
-            RANGE_ELF_EMBEDDED
-        }
-    }
+    RANGE_ELF_EMBEDDED
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(feature = "eigenda")] {
-        use op_succinct_eigenda_host_utils::host::EigenDAOPSuccinctHost;
-
-        /// Initialize the EigenDA host.
-        pub fn initialize_host(
-            fetcher: Arc<OPSuccinctDataFetcher>,
-        ) -> Arc<EigenDAOPSuccinctHost> {
-            tracing::info!("Initializing host with EigenDA");
-            Arc::new(EigenDAOPSuccinctHost::new(fetcher))
-        }
-    } else if #[cfg(feature = "altda")] {
+    if #[cfg(feature = "altda")] {
         use op_succinct_altda_host_utils::host::AltDAOPSuccinctHost;
+        use op_succinct_elfs::ALTDA_RANGE_ELF_EMBEDDED as RANGE_ELF_EMBEDDED;
+
+        /// DA layer used by the host and range program.
+        pub const DA_LAYER: &str = "altda";
 
         /// Initialize the AltDA host.
         pub fn initialize_host(
@@ -72,7 +52,11 @@ cfg_if::cfg_if! {
             Arc::new(AltDAOPSuccinctHost::new(fetcher))
         }
     } else {
+        use op_succinct_elfs::RANGE_ELF_EMBEDDED;
         use op_succinct_ethereum_host_utils::host::SingleChainOPSuccinctHost;
+
+        /// DA layer used by the host and range program.
+        pub const DA_LAYER: &str = "ethereum";
 
         /// Initialize the default (ETH-DA) host.
         pub fn initialize_host(
@@ -82,6 +66,33 @@ cfg_if::cfg_if! {
             Arc::new(SingleChainOPSuccinctHost::new(fetcher))
         }
     }
+}
+
+/// Request a compressed range proof and return its verification key for aggregation.
+pub async fn network_range_proof(
+    prover: &NetworkProver,
+    strategy: FulfillmentStrategy,
+    stdin: SP1Stdin,
+) -> Result<(SP1ProofWithPublicValues, SP1VerifyingKey)> {
+    let pk = prover.setup(Elf::Static(get_range_elf_embedded())).await?;
+    let proof = prover
+        .prove(&pk, stdin)
+        .compressed()
+        .strategy(strategy)
+        .await
+        .context("range proof failed")?;
+    Ok((proof, pk.verifying_key().clone()))
+}
+
+/// Request an aggregation proof using the SP1 SDK's network defaults.
+pub async fn network_agg_proof(
+    prover: &NetworkProver,
+    strategy: FulfillmentStrategy,
+    mode: SP1ProofMode,
+    stdin: SP1Stdin,
+) -> Result<SP1ProofWithPublicValues> {
+    let pk = prover.setup(Elf::Static(AGGREGATION_ELF)).await?;
+    prover.prove(&pk, stdin).mode(mode).strategy(strategy).await.context("aggregation proof failed")
 }
 
 /// Returns true if `SP1_PROVER` is set to `"cluster"` (self-hosted cluster mode).

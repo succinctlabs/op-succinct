@@ -89,6 +89,5 @@ which = "4.4"
 [features]
 default = ["ethereum"]
 altda = ["op-succinct-proof-utils/altda"]
-eigenda = ["op-succinct-proof-utils/eigenda"]
 ethereum = ["op-succinct-proof-utils/ethereum"]
 integration = []
