@@ -6967,6 +6967,7 @@ dependencies = [
  "alloy-eips 2.4.2",
  "alloy-primitives",
  "alloy-provider",
+ "alloy-rpc-client",
  "alloy-rlp",
  "alloy-sol-types",
  "alloy-trie",

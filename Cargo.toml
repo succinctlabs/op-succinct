@@ -123,6 +123,7 @@ alloy-transport = { version = "=2.4.2" }
 alloy-transport-http = { version = "=2.4.2" }
 alloy-contract = { version = "=2.4.2" }
 alloy-network = { version = "=2.4.2" }
+alloy-rpc-client = { version = "=2.4.2" }
 
 # Alloy
 alloy-rlp = { version = "0.3.16", default-features = false }

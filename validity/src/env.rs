@@ -4,7 +4,9 @@ use alloy_primitives::Address;
 #[cfg(feature = "agglayer")]
 use anyhow::Context;
 use anyhow::Result;
-use op_succinct_host_utils::network::parse_fulfillment_strategy;
+use op_succinct_host_utils::{
+    fetcher::get_rpc_concurrency_from_env, network::parse_fulfillment_strategy,
+};
 use op_succinct_signer_utils::SignerLock;
 use reqwest::Url;
 use sp1_sdk::{network::FulfillmentStrategy, SP1ProofMode};
@@ -23,6 +25,7 @@ pub struct EnvironmentConfig {
     pub dgf_address: Address,
     pub evm_gas_limit: u64,
     pub range_proof_interval: u64,
+    pub rpc_concurrency: usize,
     pub max_concurrent_witness_gen: u64,
     pub max_concurrent_proof_requests: u64,
     pub submission_interval: u64,
@@ -143,6 +146,7 @@ pub async fn read_proposer_env() -> Result<EnvironmentConfig> {
         dgf_address: get_env_var("DGF_ADDRESS", Some(Address::ZERO))?,
         evm_gas_limit: get_env_var("RANGE_PROOF_EVM_GAS_LIMIT", Some(0))?,
         range_proof_interval: get_env_var("RANGE_PROOF_INTERVAL", Some(1800))?,
+        rpc_concurrency: get_rpc_concurrency_from_env(),
         max_concurrent_witness_gen: get_env_var("MAX_CONCURRENT_WITNESS_GEN", Some(1))?,
         max_concurrent_proof_requests: get_env_var("MAX_CONCURRENT_PROOF_REQUESTS", Some(1))?,
         submission_interval: get_env_var("SUBMISSION_INTERVAL", Some(1800))?,

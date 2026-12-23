@@ -136,7 +136,7 @@ pub async fn split_range_based_on_safe_heads(
                 .expect("Failed to fetch safe head");
             result.safe_head.number
         })
-        .buffered(15)
+        .buffered(data_fetcher.rpc_config.concurrency)
         .collect::<HashSet<_>>()
         .await;
 

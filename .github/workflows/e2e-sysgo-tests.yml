@@ -97,6 +97,18 @@ jobs:
         if: matrix.run_real && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true')
         working-directory: tests
         run: |
+          echo "Downloading Go modules..."
+          for attempt in 1 2 3; do
+            if go mod download; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Go module download failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep "$((attempt * 10))"
+          done
+
           echo "Running tests..."
           just test-e2e-sysgo "${{ matrix.target }}"
           if [ "${{ matrix.target }}" = "./e2e/validity/bootstrap/..." ]; then
