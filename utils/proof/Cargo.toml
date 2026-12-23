@@ -10,6 +10,7 @@ edition.workspace = true
 # local
 op-succinct-client-utils.workspace = true
 op-succinct-altda-host-utils = { workspace = true, optional = true }
+op-succinct-eigenda-host-utils = { workspace = true, optional = true }
 op-succinct-elfs.workspace = true
 op-succinct-ethereum-host-utils.workspace = true
 op-succinct-host-utils.workspace = true
@@ -36,4 +37,3 @@ default = ["ethereum"]
 altda = ["op-succinct-altda-host-utils"]
 eigenda = ["op-succinct-eigenda-host-utils"]
 ethereum = []
-ethereum = ["op-succinct-ethereum-host-utils"]
