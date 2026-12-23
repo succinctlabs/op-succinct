@@ -1,8 +1,7 @@
 //! Configuration types for the AltDA host.
 //!
 //! Contains the [`AltDAChainHost`] configuration struct, [`AltDAExtendedHintType`] hint type
-//! wrapper, and [`AltDAChainProviders`] provider set. Follows the pattern established by
-//! `SingleChainHostWithEigenDA` (hokulea-host).
+//! wrapper, and [`AltDAChainProviders`] provider set.
 
 use std::{sync::Arc, time::Duration};
 
