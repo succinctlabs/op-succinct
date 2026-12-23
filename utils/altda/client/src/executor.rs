@@ -30,7 +30,7 @@ use crate::data_source::AltDADataSource;
 /// returns data prefixed with `DerivationVersion1` (`0x01`), the AltDA source sends a
 /// hint to the host and reads the resolved batch data from the preimage oracle.
 ///
-/// Follows the same structural pattern as `EigenDAWitnessExecutor`.
+/// The Ethereum and AltDA range programs use the same `DefaultWitnessData` format.
 pub struct AltDAWitnessExecutor<O, B>
 where
     O: CommsClient + FlushableCache + Send + Sync + Debug,

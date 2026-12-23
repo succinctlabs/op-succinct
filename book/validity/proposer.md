@@ -155,12 +155,15 @@ The proposer decides which L1 block to anchor each proof against using the `L1_B
 
 `L1_CONFIRMATIONS` subtracts additional blocks from the selected tag (e.g. `L1_BLOCK_TAG=latest` with `L1_CONFIRMATIONS=4` resolves to `latest.number - 4`).
 
-### SafeDB requirement for non-default selections (Ethereum / EigenDA)
+### SafeDB requirement for non-default selections
 
-For Ethereum and EigenDA backends, any non-default selection (tag != `finalized` or `confirmations != 0`) resolves the max provable L2 block via `optimism_safeHeadAtL1Block(resolved_l1_number)`. This RPC requires SafeDB to be activated on the op-node. The proposer hard-fails at startup if SafeDB is unavailable under a non-default selection on these backends. `SAFE_DB_FALLBACK` only applies to the default selection; it does not provide a fallback for the non-default L1 -> L2 resolution path.
+Enable SafeDB on op-node if you set `L1_BLOCK_TAG` to `safe` or `latest`, or set `L1_CONFIRMATIONS` above zero.
+With these settings, the proposer calls `optimism_safeHeadAtL1Block(resolved_l1_number)` to find the highest L2 block it can prove.
+If SafeDB is unavailable, the proposer fails to start. `SAFE_DB_FALLBACK` applies only to the default selection.
 
 ### Operational notes
 
 - The existing `succinct_l2_finalized_block` gauge reports the L2 block returned by `eth_getBlockByNumber("finalized")`, regardless of `L1_BLOCK_TAG`.
-  A separate `succinct_l2_max_provable_block` gauge reports the L2 block the host is actually willing to anchor a proof against under the current backend + L1 selection (matches `succinct_l2_finalized_block` under default Ethereum/EigenDA; reflects the L2 safe head at the configured L1 anchor under non-default Ethereum/EigenDA).
+- The `succinct_l2_max_provable_block` gauge reports the highest L2 block the proposer can prove.
+  With the default selection, it matches `succinct_l2_finalized_block`. Otherwise, it reports the L2 safe head at the selected L1 block.
 - The proposer reports invalid L1 settings at startup. Scripts that use the infallible `OPSuccinctDataFetcher::new()` constructor panic on invalid settings.

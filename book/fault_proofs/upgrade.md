@@ -43,7 +43,7 @@ cargo run --bin config --release -- --env-file <PATH_TO_ENV_FILE>
 ```
 
 ```admonish note
-For EigenDA, add `--features eigenda` to generate the correct configuration.
+For AltDA, add `--features altda` before `--` to get the AltDA range verification key commitment.
 ```
 
 ### Optional Environment Variables
