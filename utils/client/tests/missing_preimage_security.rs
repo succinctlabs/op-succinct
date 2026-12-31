@@ -112,7 +112,7 @@ async fn check_prefix(fixture: Fixture) -> (BatchValidity, Option<L2BlockInfo>, 
     (result.0, result.1, fixture.parent_hash)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn complete_witness_accepts_overlapping_span_batch() {
     let (validity, parent, parent_hash) = check_prefix(make_fixture(false)).await;
 
@@ -120,7 +120,7 @@ async fn complete_witness_accepts_overlapping_span_batch() {
     assert_eq!(parent.map(|info| info.block_info.hash), Some(parent_hash));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[should_panic(expected = "requested preimage key not present in witness")]
 async fn missing_parent_header_aborts_span_prefix_validation() {
     let _ = check_prefix(make_fixture(true)).await;
@@ -140,7 +140,7 @@ async fn check_holocene(fixture: Fixture) -> BatchValidity {
     batch.check_batch_holocene(&config, &[l1_origin], safe_head, &l1_origin, &mut provider).await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[should_panic(expected = "requested preimage key not present in witness")]
 async fn holocene_validation_aborts_when_parent_header_is_missing() {
     let _ = check_holocene(make_fixture(true)).await;
@@ -191,7 +191,7 @@ impl Stage for OneSpanBatchSource {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[should_panic(expected = "requested preimage key not present in witness")]
 async fn batch_stream_aborts_when_parent_header_is_missing() {
     let fixture = make_fixture(true);
@@ -215,7 +215,7 @@ async fn batch_stream_aborts_when_parent_header_is_missing() {
     let _ = stream.next_batch(fixture.safe_head, &[fixture.l1_origin]).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[should_panic(expected = "requested preimage key not present in witness")]
 async fn batch_queue_aborts_before_empty_batch_fallback() {
     let mut fixture = make_fixture(true);
