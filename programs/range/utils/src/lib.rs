@@ -5,7 +5,7 @@ use op_succinct_client_utils::{
     boot::BootInfoStruct,
     witness::{
         executor::{get_inputs_for_pipeline, WitnessExecutor},
-        preimage_store::PreimageStore,
+        preimage_store::WitnessOracle,
     },
     BlobStore,
 };
@@ -20,13 +20,13 @@ pub fn setup_tracing() {
     tracing::subscriber::set_global_default(subscriber).map_err(|e| anyhow!(e)).unwrap();
 }
 
-pub async fn run_range_program<E>(executor: E, oracle: Arc<PreimageStore>, beacon: BlobStore)
+pub async fn run_range_program<E>(executor: E, oracle: Arc<WitnessOracle>, beacon: BlobStore)
 where
     E: WitnessExecutor<
-            O = PreimageStore,
+            O = WitnessOracle,
             B = BlobStore,
-            L1 = OracleL1ChainProvider<PreimageStore>,
-            L2 = OracleL2ChainProvider<PreimageStore>,
+            L1 = OracleL1ChainProvider<WitnessOracle>,
+            L2 = OracleL2ChainProvider<WitnessOracle>,
         > + Send
         + Sync,
 {

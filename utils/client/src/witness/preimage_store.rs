@@ -80,6 +80,47 @@ impl PreimageOracleClient for PreimageStore {
     }
 }
 
+/// Oracle used by proof execution.
+///
+/// A missing preimage is a fatal witness-integrity failure.
+/// The host-side PreimageStore remains error-returning so that
+/// witness collection can fetch missing data from the host.
+#[derive(Clone, Debug)]
+pub struct WitnessOracle(PreimageStore);
+
+impl WitnessOracle {
+    pub(super) fn new(store: PreimageStore) -> Self {
+        Self(store)
+    }
+}
+
+#[async_trait]
+impl HintWriterClient for WitnessOracle {
+    async fn write(&self, _hint: &str) -> PreimageOracleResult<()> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl PreimageOracleClient for WitnessOracle {
+    async fn get(&self, key: PreimageKey) -> PreimageOracleResult<Vec<u8>> {
+        let Some(value) = self.0.preimage_map.get(&key) else {
+            panic!("requested preimage key not present in witness: {key}");
+        };
+
+        Ok(value.clone())
+    }
+
+    async fn get_exact(&self, key: PreimageKey, buf: &mut [u8]) -> PreimageOracleResult<()> {
+        buf.copy_from_slice(&self.get(key).await?);
+        Ok(())
+    }
+}
+
+impl FlushableCache for WitnessOracle {
+    fn flush(&self) {}
+}
+
 impl FlushableCache for PreimageStore {
     fn flush(&self) {}
 }
