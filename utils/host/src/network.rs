@@ -3,12 +3,28 @@ use std::{env, ffi::OsString, fs, path::PathBuf, time::Duration};
 use anyhow::{anyhow, bail, Context, Result};
 use sp1_sdk::{
     network::{signer::NetworkSigner, FulfillmentStrategy, NetworkMode},
-    NetworkProver, ProverClient,
+    NetworkProver, ProverClient, SP1ProofMode,
 };
 
 const NETWORK_MTLS_CERT_PATH: &str = "NETWORK_MTLS_CERT_PATH";
 const NETWORK_MTLS_KEY_PATH: &str = "NETWORK_MTLS_KEY_PATH";
 const NETWORK_MTLS_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Read the on-chain aggregation mode for network proof requests from the CLI.
+pub fn aggregation_mode_from_env() -> Result<SP1ProofMode> {
+    let mode = env::var_os("AGG_PROOF_MODE").unwrap_or_default();
+    parse_aggregation_mode(mode.to_str().context("AGG_PROOF_MODE must be valid UTF-8")?)
+}
+
+fn parse_aggregation_mode(mode: &str) -> Result<SP1ProofMode> {
+    if mode.trim().is_empty() || mode.eq_ignore_ascii_case("plonk") {
+        Ok(SP1ProofMode::Plonk)
+    } else if mode.eq_ignore_ascii_case("groth16") {
+        Ok(SP1ProofMode::Groth16)
+    } else {
+        bail!("Invalid AGG_PROOF_MODE '{mode}'. Expected 'plonk' or 'groth16'")
+    }
+}
 
 /// Parse a fulfillment strategy from a string.
 pub fn parse_fulfillment_strategy(value: String) -> Result<FulfillmentStrategy> {
@@ -157,6 +173,17 @@ fn load_network_client_identity_from_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_onchain_proof_modes_are_valid_for_network_aggregation() {
+        for value in ["", "  ", "PLONK"] {
+            assert!(matches!(parse_aggregation_mode(value), Ok(SP1ProofMode::Plonk)));
+        }
+        assert!(matches!(parse_aggregation_mode("Groth16"), Ok(SP1ProofMode::Groth16)));
+        for invalid in ["compressed", "plonkk", "groth61"] {
+            assert!(parse_aggregation_mode(invalid).is_err());
+        }
+    }
 
     #[test]
     fn client_identity_is_optional() {

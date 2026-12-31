@@ -25,7 +25,6 @@ anyhow.workspace = true
 dotenv.workspace = true
 csv.workspace = true
 tracing.workspace = true
-cfg-if.workspace = true
 serde_json.workspace = true
 
 # local
@@ -74,5 +73,4 @@ op-succinct-build-utils.workspace = true
 
 [features]
 default = ["ethereum"]
-eigenda = ["op-succinct-proof-utils/eigenda"]
 ethereum = ["op-succinct-proof-utils/ethereum"]

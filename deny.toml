@@ -3,9 +3,9 @@ all-features = true
 
 [advisories]
 ignore = [
-  { id = "RUSTSEC-2021-0127", reason = "serde_cbor, a direct dependency of aggregation, range-eigenda and the eigenda and host utils. Moving to a maintained CBOR crate removes it." },
+  { id = "RUSTSEC-2021-0127", reason = "serde_cbor, a direct dependency of aggregation and the host utils. Moving to a maintained CBOR crate removes it." },
   { id = "RUSTSEC-2021-0141", reason = "dotenv, a direct dependency of validity, fault-proof, the scripts and several utils. Switching to dotenvy removes it." },
-  { id = "RUSTSEC-2025-0141", reason = "bincode, used by aggregation, validity, several utils, hokulea, sp1-cluster and most SP1 crates. All must move to a maintained serializer." },
+  { id = "RUSTSEC-2025-0141", reason = "bincode, used by aggregation, validity, several utils, sp1-cluster and most SP1 crates. All must move to a maintained serializer." },
   { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.101, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
   { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.101, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
   { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101, through aws-sdk-s3's default rustls feature in sp1-cluster-artifact. sp1-cluster must drop that feature first." },
@@ -43,99 +43,7 @@ exceptions = [
   { allow = ["0BSD"], crate = "doctest-file" },
   { allow = ["0BSD"], crate = "interprocess" },
   { allow = ["0BSD"], crate = "recvmsg" },
-  # The hokulea repository publishes no license, so all rights are reserved.
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "canoe-bindings" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "canoe-provider" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "canoe-sp1-cc-host" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "canoe-sp1-cc-verifier" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "canoe-verifier" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "canoe-verifier-address-fetcher" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "eigenda-cert" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-client" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-client-bin" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-compute-proof" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-eigenda" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-host-bin" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-proof" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-witgen" },
-  { allow = ["LicenseRef-hokulea-unlicensed"], crate = "hokulea-zkvm-verification" },
 ]
-
-# Reviewed at hokulea tag hokulea-client/v1.4.0.
-[[licenses.clarify]]
-crate = "canoe-bindings"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "canoe-provider"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "canoe-sp1-cc-host"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "canoe-sp1-cc-verifier"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "canoe-verifier"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "canoe-verifier-address-fetcher"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "eigenda-cert"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-client"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-client-bin"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-compute-proof"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-eigenda"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-host-bin"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-proof"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-witgen"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
-
-[[licenses.clarify]]
-crate = "hokulea-zkvm-verification"
-expression = "LicenseRef-hokulea-unlicensed"
-license-files = []
 
 [licenses.private]
 ignore = true
@@ -148,4 +56,4 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-org = { github = ["Layr-Labs", "ethereum-optimism", "paradigmxyz", "sp1-patches", "succinctlabs"] }
+allow-org = { github = ["ethereum-optimism", "sp1-patches", "succinctlabs"] }

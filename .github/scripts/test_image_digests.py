@@ -1,3 +1,4 @@
+import base64
 import unittest
 from io import BytesIO
 from unittest.mock import patch
@@ -5,7 +6,7 @@ from urllib.error import HTTPError
 
 import image_digests as digests
 
-TAG = "v4.11.0"
+TAG = "v5.0.0"
 SHA = "a" * 40
 
 
@@ -37,6 +38,20 @@ class PublicationTests(unittest.TestCase):
         if path.startswith("actions/runs?"):
             return {"workflow_runs": self.runs}
         self.fail(path)
+
+    def test_supported_release_tags(self):
+        self.github.side_effect = None
+        self.github.return_value = {"draft": True}
+        for tag in ("v3.17.0", "v4.11.0", "v5.0.0-rc.1"):
+            with self.subTest(tag=tag):
+                digests.publish(tag)
+                self.github.assert_called_with(f"releases/tags/{tag}")
+
+    def test_rejects_unsupported_release_tags(self):
+        for tag in ("v2.9.0", "v6.0.0", "v5.0", "v5.0.0-rc", "v5.0.0-beta.1"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Unsupported"):
+                digests.publish(tag)
+        self.github.assert_not_called()
 
     def test_release_before_last_build(self):
         self.runs[0]["conclusion"] = None
@@ -118,6 +133,36 @@ class UploadTests(unittest.TestCase):
 
 
 class ImageTests(unittest.TestCase):
+    @patch("image_digests.github")
+    def test_uses_the_tagged_image_order_including_retired_images(self, github):
+        def workflow(*names):
+            text = "".join("  images: ghcr.io/${{ github.repository }}/" + n + "\n" for n in names)
+            return {"content": base64.b64encode(text.encode()).decode()}
+
+        validity = [
+            "op-succinct",
+            "op-succinct-altda",
+            "op-succinct-agglayer",
+            "op-succinct-agglayer-altda",
+        ]
+        lite = ["lite-proposer", "lite-challenger"]
+        for extra in ([], ["retired-image"]):
+            github.side_effect = [workflow(*validity, *extra), workflow(*lite)]
+            self.assertEqual(digests.release_images(SHA), validity + extra + lite)
+            self.assertEqual(
+                [c.args[0] for c in github.call_args_list[-2:]],
+                [f"contents/{path}?ref={SHA}" for path in digests.WORKFLOWS],
+            )
+
+        for invalid, error in (
+            ([], "Missing release images"),
+            (lite + ["lite-proposer"], "duplicate image"),
+            (lite + ["../other"], "Invalid"),
+        ):
+            github.side_effect = [workflow(*validity), workflow(*invalid)]
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, error):
+                digests.release_images(SHA)
+
     def test_platforms_and_labels(self):
         name = "op-succinct-agglayer"
         config = {
@@ -142,13 +187,27 @@ class ImageTests(unittest.TestCase):
                 return index, "index"
             return objects[ref], ref
 
-        with self.assertRaisesRegex(ValueError, "platform"):
-            digests.inspect_image(name, TAG, SHA, get)
         with self.assertRaisesRegex(ValueError, "label"):
             digests.inspect_image("lite-proposer", TAG, "b" * 40, get)
-        config["config"]["Labels"]["org.opencontainers.image.version"] = "v3.16.0"
-        image = digests.inspect_image(name, "v3.16.0", SHA, get)
+
+        labels = config["config"]["Labels"]
+        labels["org.opencontainers.image.version"] = "v3.17.0"
+        image = digests.inspect_image(name, "v3.17.0", SHA, get)
         self.assertEqual(len(image["platforms"]), 1)
+
+        arm = {"platform": {"os": "linux", "architecture": "arm64"}, "digest": "arm"}
+        objects["arm"] = {"config": {"digest": "arm-config"}}
+        objects["arm-config"] = {**config, "architecture": "arm64"}
+        both = index["manifests"] + [arm]
+        for tag in ("v4.11.0", TAG, "v5.0.0-rc.1"):
+            labels["org.opencontainers.image.version"] = tag
+            for variant in (name, name + "-altda"):
+                with self.subTest(tag=tag, image=variant):
+                    with self.assertRaisesRegex(ValueError, "expected platforms"):
+                        digests.inspect_image(variant, tag, SHA, get)
+                    with patch.dict(index, manifests=both):
+                        result = digests.inspect_image(variant, tag, SHA, get)
+                        self.assertEqual(len(result["platforms"]), 2)
 
     def test_digest_and_provenance_must_match(self):
         with self.assertRaisesRegex(ValueError, "digest"):

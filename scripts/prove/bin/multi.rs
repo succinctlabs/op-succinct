@@ -16,11 +16,11 @@ use op_succinct_host_utils::{
     witness_generation::WitnessGenerator,
 };
 use op_succinct_proof_utils::{
-    cluster_range_proof, get_range_elf_embedded, initialize_host, is_cluster_mode,
+    cluster_range_proof, initialize_host, is_cluster_mode, network_range_proof,
 };
 use op_succinct_prove::execute_multi;
 use op_succinct_scripts::HostExecutorArgs;
-use sp1_sdk::{utils, Elf, ProveRequest, Prover};
+use sp1_sdk::utils;
 use std::{
     env, fs,
     sync::Arc,
@@ -94,25 +94,18 @@ async fn main() -> Result<()> {
     };
 
     if args.prove {
-        if is_cluster_mode() {
-            let proof = cluster_range_proof(args.cluster_timeout, sp1_stdin).await?;
-            let path = save_range_proof(l2_chain_id, l2_start_block, l2_end_block, &proof)?;
-            info!("Range proof saved to {}", path.display());
+        let proof = if is_cluster_mode() {
+            cluster_range_proof(args.cluster_timeout, sp1_stdin).await?
         } else {
             let range_proof_strategy = parse_fulfillment_strategy(
                 env::var("RANGE_PROOF_STRATEGY").unwrap_or_else(|_| "reserved".to_string()),
             )?;
             let prover = build_network_prover_from_env(range_proof_strategy).await?;
-            let pk = prover.setup(Elf::Static(get_range_elf_embedded())).await?;
-            let proof = prover
-                .prove(&pk, sp1_stdin)
-                .compressed()
-                .strategy(range_proof_strategy)
-                .await
-                .expect("proving failed");
-            let path = save_range_proof(l2_chain_id, l2_start_block, l2_end_block, &proof)?;
-            info!("Range proof saved to {}", path.display());
-        }
+            let (proof, _) = network_range_proof(&prover, range_proof_strategy, sp1_stdin).await?;
+            proof
+        };
+        let path = save_range_proof(l2_chain_id, l2_start_block, l2_end_block, &proof)?;
+        info!("Range proof saved to {}", path.display());
     } else {
         let (block_data, report, execution_duration) =
             execute_multi(&data_fetcher, sp1_stdin, l2_start_block, l2_end_block).await?;

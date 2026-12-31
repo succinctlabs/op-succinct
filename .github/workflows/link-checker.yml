@@ -4,8 +4,6 @@ on:
   workflow_dispatch:
   pull_request:
     types: [opened, reopened, synchronize]
-    branches:
-      - main
     paths:
       - "**.md"
       - ".github/workflows/link-checker.yml"
@@ -21,7 +19,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Link Checker
+      - name: Check internal book links and anchors
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --include-fragments --no-progress "book/**/*.md"
+          output: ${{ runner.temp }}/book-links.md
+
+      - name: Check all Markdown links
+        if: github.event_name == 'workflow_dispatch' || github.base_ref == 'main'
         uses: lycheeverse/lychee-action@v2
         with:
           # Check all markdown files

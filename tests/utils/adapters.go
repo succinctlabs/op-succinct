@@ -262,6 +262,18 @@ func (fdg *FdgClient) RootClaim(ctx context.Context) (eth.Bytes32, error) {
 	return eth.Bytes32(rootClaim), nil
 }
 
+// StartingOutputRoot returns the L2 block and root that the game starts from.
+func (fdg *FdgClient) StartingOutputRoot(ctx context.Context) (uint64, eth.Bytes32, error) {
+	anchor, err := fdg.caller.StartingOutputRoot(opts(ctx))
+	if err != nil {
+		return 0, eth.Bytes32{}, fmt.Errorf("call startingOutputRoot: %w", err)
+	}
+	if !anchor.L2BlockNumber.IsUint64() {
+		return 0, eth.Bytes32{}, fmt.Errorf("invalid starting block number: %s", anchor.L2BlockNumber)
+	}
+	return anchor.L2BlockNumber.Uint64(), anchor.Root, nil
+}
+
 // L2BlockNumber fetches the L2 block number the fault dispute game targets.
 func (fdg *FdgClient) L2BlockNumber(ctx context.Context) (uint64, error) {
 	l2BlockNumber, err := fdg.caller.L2BlockNumber(opts(ctx))

@@ -613,6 +613,26 @@ contract OPSuccinctFaultDisputeGameTest is Test {
         vm.stopPrank();
     }
 
+    function testParentNotRespectedAtCreation() public {
+        anchorStateRegistry.setRespectedGameType(GameType.wrap(43));
+        vm.warp(block.timestamp + 1);
+
+        vm.startPrank(proposer);
+        vm.deal(proposer, 2 ether);
+        IDisputeGame parent = factory.create{value: 1 ether}(
+            gameType, Claim.wrap(keccak256("unrespected-parent")), abi.encodePacked(uint256(3000), type(uint32).max)
+        );
+        assertFalse(anchorStateRegistry.isGameRespected(parent));
+        assertFalse(anchorStateRegistry.isGameRetired(parent));
+
+        uint32 parentIndex = uint32(factory.gameCount() - 1);
+        vm.expectRevert(InvalidParentGame.selector);
+        factory.create{value: 1 ether}(
+            gameType, Claim.wrap(keccak256("child-of-unrespected-parent")), abi.encodePacked(uint256(4000), parentIndex)
+        );
+        vm.stopPrank();
+    }
+
     // =========================================
     // Test: Cannot create a game with a retired parent game
     // Note: In v5.0.0, "respected" status is based on wasRespectedGameTypeWhenCreated flag,

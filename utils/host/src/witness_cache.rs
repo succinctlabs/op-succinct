@@ -4,8 +4,8 @@
 //! start_block, end_block, l1_head). Caching allows skipping the time-consuming witness generation
 //! step (`host.run()`) on subsequent runs.
 //!
-//! Note: While SP1Stdin is the same type across all DA implementations, the serialized contents
-//! (WitnessData) are DA-specific. Reuse cache files with the same DA backend that produced them.
+//! Ethereum DA and AltDA share a witness format, but the cache key omits the DA backend.
+//! Reuse a cache file only with the backend that produced it.
 
 use std::{fs, path::PathBuf};
 

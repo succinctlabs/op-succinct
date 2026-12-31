@@ -1,7 +1,6 @@
 //! RPC Types for Optimism Rollup
 //!
-//! These types are copied from kona-rpc to avoid bringing in rollup-boost dependencies
-//! which cause alloy version conflicts with hokulea v1.1.4.
+//! These types mirror kona-rpc without pulling in its rollup-boost dependencies.
 
 use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;

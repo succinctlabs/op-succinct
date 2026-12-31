@@ -67,7 +67,7 @@ const DEFAULT_MAX_INPUT_SIZE: u64 = 130_672;
 /// For Keccak256 commitments, this source verifies the complete commitment hash before returning
 /// the resolved batch data.
 ///
-/// Follows the same pattern as hokulea's `EigenDADataSource` and the Go `AltDADataSource`.
+/// If resolution fails temporarily, the next call retries the same commitment.
 #[derive(Debug, Clone)]
 pub struct AltDADataSource<C, B, O>
 where
@@ -138,7 +138,7 @@ where
             let data = match self.ethereum_source.next(block_ref, batcher_addr).await {
                 Ok(d) => d,
                 Err(e) => {
-                    // On EOF, clear state before propagating (matches EigenDA pattern).
+                    // Reset the inner source at EOF so the next block starts with fresh state.
                     if let PipelineErrorKind::Temporary(PipelineError::Eof) = e {
                         self.clear();
                     }

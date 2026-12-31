@@ -248,9 +248,8 @@ data/{chain_id}/witness-cache/{start_block}-{end_block}-{l1_head_hash}-stdin.bin
 
 ### DA Compatibility
 
-Reuse cache files with the same DA backend that produced them.
-Ethereum DA and AltDA use the same witness format, while EigenDA uses a different format.
-A shared format does not make cache files interchangeable between DA backends.
+Ethereum DA and AltDA use the same witness format.
+Reuse a cache file only with the DA backend that produced it.
 
 ### Cache Management
 
